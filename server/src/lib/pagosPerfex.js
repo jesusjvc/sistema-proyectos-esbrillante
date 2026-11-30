@@ -3,6 +3,7 @@ import { obtenerFactura, buscarFacturas, obtenerPropuesta, facturasDeCliente, ob
 import { activarTareasClienteDisponibles } from './tareaHelpers.js'
 import { logEntry } from './logEntry.js'
 import { emitirCambio } from './eventos.js'
+import { confirmarAlcanceConFactura } from './alcancePerfex.js'
 
 // Foco no maneja montos: de cada factura de Perfex guarda solo su número,
 // a qué corresponde (anticipo o una fase), su estado y el porcentaje pagado.
@@ -155,6 +156,11 @@ export async function vincularFactura(proyecto, { numero, destino, confirmarComp
   const pagos = (proyecto.proyecto?.pagos || []).filter((pg) => pg.facturaId !== facturaId)
   await guardarPagos(proyecto, [...pagos, pago])
   await logEntry(proyecto.id, usuario, 'Factura vinculada', `${pago.numero} → ${destino === 'anticipo' ? 'anticipo' : `fase ${destino.split(':')[1]}`} (${pago.estado}, ${pago.porcentaje}%)`)
+  try {
+    await confirmarAlcanceConFactura(proyecto, factura, usuario)
+  } catch (err) {
+    console.error('No se pudo confirmar el alcance con la factura:', err.message)
+  }
   await aplicarPagos(proyecto, usuario)
   emitirCambio(proyecto.id)
   return pago

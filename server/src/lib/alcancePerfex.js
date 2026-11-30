@@ -144,3 +144,47 @@ export async function cambiarEstadoConcepto(proyecto, conceptoId, estado, usuari
   emitirCambio(proyecto.id)
   return conceptos.find((c) => c.id === concepto.id)
 }
+
+// Palabras que identifican un servicio, sin las que solo lo etiquetan.
+const PALABRAS_ETIQUETA = new Set(['addon', 'opcional', 'incluye', 'otro', 'otra', 'para', 'con', 'del', 'los', 'las', 'una', 'sitio', 'servicio'])
+
+function palabrasDe(texto) {
+  return new Set(String(texto || '')
+    .normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((p) => p.length >= 4 && !/^\d+$/.test(p) && !PALABRAS_ETIQUETA.has(p)))
+}
+
+function conceptoEnFactura(concepto, itemsFactura) {
+  const propias = [...palabrasDe(concepto.descripcion)]
+  if (propias.length < 2) return false
+  return itemsFactura.some((item) => {
+    const deItem = palabrasDe(`${item.description || ''} ${item.long_description || ''}`)
+    return propias.filter((p) => deItem.has(p)).length / propias.length >= 0.5
+  })
+}
+
+// La factura es la confirmación de lo que el cliente realmente compró: si
+// detalla servicios (al menos un concepto del alcance aparece en ella), los
+// addons por confirmar que aparecen se confirman y los que no, se descartan.
+// Una factura genérica ("Anticipo 50%") no cambia nada.
+export async function confirmarAlcanceConFactura(proyecto, factura, usuario) {
+  const alcance = proyecto.proyecto?.alcance
+  const items = Array.isArray(factura?.items) ? factura.items : []
+  if (!alcance?.conceptos?.length || !items.length) return null
+  if (!alcance.conceptos.some((c) => conceptoEnFactura(c, items))) return null
+
+  const cambios = []
+  const conceptos = alcance.conceptos.map((c) => {
+    if (c.estado !== 'por_confirmar') return c
+    const estado = conceptoEnFactura(c, items) ? 'confirmado' : 'descartado'
+    cambios.push(`${c.descripcion}: ${estado}`)
+    return { ...c, estado }
+  })
+  if (!cambios.length) return null
+
+  proyecto.proyecto = { ...proyecto.proyecto, alcance: { ...alcance, conceptos } }
+  await prisma.proyecto.update({ where: { id: proyecto.id }, data: { proyecto: proyecto.proyecto } })
+  await logEntry(proyecto.id, usuario, 'Alcance confirmado con la factura', `${factura.formatted_number || factura.id} — ${cambios.join('; ')}`)
+  return cambios
+}
