@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { RefreshCw, Send } from 'lucide-react'
 import { generarBorradorPlan, ajustarBorradorPlan, aplicarBorradorPlan, descartarBorradorPlan } from '../data/api'
 
@@ -53,6 +53,21 @@ function Lista({ titulo, elementos }) {
   )
 }
 
+// Igual que el servidor: un "generando" de más de 15 min lo dejó colgado un
+// reinicio y ya nadie lo va a terminar.
+const VIGENCIA_TRABAJO_MS = 15 * 60_000
+const viejo = (iso) => Date.now() - (Date.parse(iso) || 0) > VIGENCIA_TRABAJO_MS
+
+export function estadoBorradorPlan(borrador) {
+  if (!borrador) return 'vacio'
+  if (borrador.estado === 'generando') return viejo(borrador.iniciadoEn) ? 'error' : 'generando'
+  if (borrador.estado === 'error') return 'error'
+  if (borrador.ajustando && !viejo(borrador.ajustandoDesde)) return 'ajustando'
+  return 'listo'
+}
+
+const POLL_MS = 10_000
+
 // Borrador del plan de trabajo que propone la IA desde el alcance contratado.
 // Nada se crea hasta que un admin lo aplica.
 export default function PanelPlanIA({ proyecto, onCambio }) {
@@ -63,6 +78,18 @@ export default function PanelPlanIA({ proyecto, onCambio }) {
   const [error, setError] = useState('')
   const [notas, setNotas] = useState('')
   const [mensaje, setMensaje] = useState('')
+  const estado = estadoBorradorPlan(borrador)
+  const trabajando = estado === 'generando' || estado === 'ajustando'
+
+  // Los eventos del servidor ya refrescan; esto cubre una conexión de
+  // eventos caída mientras la IA trabaja varios minutos.
+  const refrescar = useRef(onCambio)
+  refrescar.current = onCambio
+  useEffect(() => {
+    if (!trabajando) return
+    const id = setInterval(() => { refrescar.current() }, POLL_MS)
+    return () => clearInterval(id)
+  }, [trabajando])
 
   async function ejecutar(cual, accion) {
     setOcupado(cual)
@@ -114,13 +141,50 @@ export default function PanelPlanIA({ proyecto, onCambio }) {
           className="flex items-center gap-1.5 text-sm bg-brand-500 hover:bg-brand-600 disabled:opacity-50 text-slate-900 font-medium px-3 py-1.5 rounded-lg"
         >
           {ocupado === 'generar' && <RefreshCw size={12} className="animate-spin" />}
-          {ocupado === 'generar' ? 'Generando… puede tardar un par de minutos' : 'Generar borrador'}
+          {ocupado === 'generar' ? 'Iniciando…' : 'Generar borrador'}
         </button>
         {mensajeError}
       </div>
     )
   }
 
+  if (estado === 'generando') {
+    return (
+      <p className="flex items-center gap-2 text-sm text-slate-600 dark:text-ink-300">
+        <RefreshCw size={14} className="animate-spin shrink-0" />
+        La IA está armando el plan… (puede tardar unos minutos; puedes salir y volver)
+      </p>
+    )
+  }
+
+  if (estado === 'error') {
+    const motivo = borrador.estado === 'error' ? borrador.mensaje : 'La generación se interrumpió — vuelve a intentarlo'
+    return (
+      <div className="space-y-2">
+        <p className="text-sm text-slate-600 dark:text-ink-300">{motivo}</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => ejecutar('generar', () => generarBorradorPlan(proyecto.slug, borrador.notas || undefined))}
+            disabled={!!ocupado}
+            className="flex items-center gap-1.5 text-sm bg-brand-500 hover:bg-brand-600 disabled:opacity-50 text-slate-900 font-medium px-3 py-1.5 rounded-lg"
+          >
+            {ocupado === 'generar' && <RefreshCw size={12} className="animate-spin" />}
+            Reintentar
+          </button>
+          <button
+            onClick={() => ejecutar('descartar', () => descartarBorradorPlan(proyecto.slug))}
+            disabled={!!ocupado}
+            className="text-sm text-slate-500 hover:underline dark:text-ink-300 px-2 py-1.5"
+          >
+            Descartar
+          </button>
+        </div>
+        {mensajeError}
+      </div>
+    )
+  }
+
+  const ajustando = estado === 'ajustando'
   const fases = proyecto.tipo === 'continuo'
     ? [{ numero: 1, nombre: '' }]
     : borrador.fases.filter((f) => borrador.tareas.some((t) => t.fase === f.numero))
@@ -178,27 +242,30 @@ export default function PanelPlanIA({ proyecto, onCambio }) {
             value={mensaje}
             onChange={(e) => setMensaje(e.target.value)}
             maxLength={2000}
-            disabled={!!ocupado}
+            disabled={!!ocupado || ajustando}
             className={CAMPO}
             placeholder="Pide un ajuste: quita…, agrega…, cambia…"
             aria-label="Pedir un ajuste al plan"
           />
           <button
             type="submit"
-            disabled={!!ocupado || !mensaje.trim()}
+            disabled={!!ocupado || ajustando || !mensaje.trim()}
             className="shrink-0 flex items-center gap-1.5 text-sm bg-brand-500 hover:bg-brand-600 disabled:opacity-50 text-slate-900 font-medium px-3 py-2 rounded-lg"
             aria-label="Enviar ajuste"
           >
-            {ocupado === 'ajustar' ? <RefreshCw size={14} className="animate-spin" /> : <Send size={14} />}
+            {ocupado === 'ajustar' || ajustando ? <RefreshCw size={14} className="animate-spin" /> : <Send size={14} />}
           </button>
         </form>
-        {ocupado === 'ajustar' && <p className="text-xs text-slate-500 dark:text-ink-300">Ajustando el plan… puede tardar hasta 2 minutos.</p>}
+        {ajustando && <p className="text-xs text-slate-500 dark:text-ink-300">Aplicando tu ajuste…</p>}
+        {!ajustando && borrador.ultimoError && (
+          <p className="text-xs text-slate-500 dark:text-ink-300">No se pudo aplicar el ajuste: {borrador.ultimoError.mensaje}</p>
+        )}
       </div>
 
       <div className="flex flex-wrap items-center gap-2">
         <button
           onClick={() => ejecutar('aplicar', () => aplicarBorradorPlan(proyecto.slug, [...excluidas]))}
-          disabled={!!ocupado || aCrear === 0}
+          disabled={!!ocupado || ajustando || aCrear === 0}
           className="flex items-center gap-1.5 text-sm bg-brand-500 hover:bg-brand-600 disabled:opacity-50 text-slate-900 font-medium px-3 py-1.5 rounded-lg"
         >
           {ocupado === 'aplicar' && <RefreshCw size={12} className="animate-spin" />}

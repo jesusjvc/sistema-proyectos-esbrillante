@@ -274,14 +274,62 @@ function revisionGuardada(revision) {
   }
 }
 
-export async function generarBorradorPlan(proyecto, usuario, { notas } = {}) {
+const MAX_TOKENS_PLAN = 16000
+// Un trabajo "generando"/"ajustando" más viejo que esto lo dejó colgado un
+// reinicio del servidor: ningún proceso lo va a terminar.
+const VIGENCIA_TRABAJO_MS = 15 * 60_000
+// Antes de este tiempo el primer trabajo sigue vivo y no se arranca otro encima.
+const ESPERA_REINTENTO_MS = 10 * 60_000
+const INTERRUMPIDO = 'La generación se interrumpió (el servidor se reinició) — vuelve a intentarlo'
+const SIN_CAMBIO = Symbol('sin cambio')
+
+const edadMs = (iso) => Date.now() - (Date.parse(iso) || 0)
+const quitarAjuste = ({ ajustando: _a, ajustandoDesde: _d, ajustandoMensaje: _m, trabajoAjuste: _t, ...resto }) => resto
+
+// Corrige al leer los trabajos que un reinicio dejó colgados, sin escaneo al arrancar.
+export function borradorPlanVigente(borrador) {
+  if (!borrador) return borrador
+  if (borrador.estado === 'generando' && edadMs(borrador.iniciadoEn) > VIGENCIA_TRABAJO_MS) {
+    const { trabajo: _t, ...resto } = borrador
+    return { ...resto, estado: 'error', mensaje: INTERRUMPIDO }
+  }
+  if (borrador.ajustando && edadMs(borrador.ajustandoDesde) > VIGENCIA_TRABAJO_MS) {
+    return { ...quitarAjuste(borrador), ultimoError: { mensaje: INTERRUMPIDO, instruccion: borrador.ajustandoMensaje, fecha: borrador.ajustandoDesde } }
+  }
+  return borrador
+}
+
+// Escribe el borrador con la fila bloqueada y releyendo el proyecto: el panel
+// y el MCP pueden pedir lo mismo a la vez, y la IA tarda minutos mientras
+// otras cosas del proyecto (pagos, alcance) cambian.
+async function escribirBorrador(proyectoId, decidir) {
+  return prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT 1 FROM "proyectos" WHERE id = ${proyectoId} FOR UPDATE`
+    const actual = await tx.proyecto.findUnique({ where: { id: proyectoId }, select: { proyecto: true } })
+    const datos = actual?.proyecto || {}
+    const borradorPlan = decidir(borradorPlanVigente(datos.borradorPlan))
+    if (borradorPlan === SIN_CAMBIO) return null
+    const proyecto = { ...datos, borradorPlan }
+    await tx.proyecto.update({ where: { id: proyectoId }, data: { proyecto } })
+    return proyecto
+  })
+}
+
+function mensajeDeFalla(err, generico) {
+  if (err?.status) return err.message
+  console.error(err)
+  return generico
+}
+
+function validarParaGenerar(proyecto) {
   const alcance = proyecto.proyecto?.alcance
   if (!alcance) throw errorConStatus('Primero importa el alcance de la propuesta', 400)
   if (!(alcance.conceptos || []).some((c) => c.estado === 'incluido' || c.estado === 'confirmado')) {
     throw errorConStatus('El alcance no tiene conceptos incluidos o confirmados que planear', 400)
   }
-  const notasAdmin = typeof notas === 'string' ? notas.trim().slice(0, MAX_MENSAJE) : ''
+}
 
+async function armarBorradorPlan(proyecto, usuario, notasAdmin) {
   const url = urlDelSitio(proyecto)
   const [[tareasExistentes, plantillas], revision] = await Promise.all([
     datosParaElModelo(proyecto),
@@ -291,7 +339,7 @@ export async function generarBorradorPlan(proyecto, usuario, { notas } = {}) {
   const { texto, modelo } = await generarTexto({
     sistema: SISTEMA,
     mensajes: [{ role: 'user', content: `Arma el plan de trabajo de este proyecto:\n${JSON.stringify(contexto, null, 2)}` }],
-    maxTokens: 12000,
+    maxTokens: MAX_TOKENS_PLAN,
   })
 
   const crudo = extraerJson(texto)
@@ -300,7 +348,7 @@ export async function generarBorradorPlan(proyecto, usuario, { notas } = {}) {
   if (!plan.tareas.length) throw errorConStatus('La IA no propuso ninguna tarea — intenta de nuevo', 502)
 
   const revisionSitio = revisionGuardada(revision)
-  const borradorPlan = {
+  return {
     generadoEn: new Date().toISOString(),
     generadoPor: usuario,
     modelo,
@@ -308,28 +356,65 @@ export async function generarBorradorPlan(proyecto, usuario, { notas } = {}) {
     ...(revisionSitio ? { revisionSitio } : {}),
     conversacion: notasAdmin ? [{ rol: 'usuario', texto: notasAdmin, fecha: new Date().toISOString() }] : [],
   }
-  // La IA puede tardar minutos: se relee el proyecto para no pisar lo que
-  // cambió mientras tanto (pagos, alcance, info clave).
-  const vigente = await prisma.proyecto.findUnique({ where: { id: proyecto.id }, select: { proyecto: true } })
-  proyecto.proyecto = { ...(vigente?.proyecto || proyecto.proyecto), borradorPlan }
-  await prisma.proyecto.update({ where: { id: proyecto.id }, data: { proyecto: proyecto.proyecto } })
-  await logEntry(proyecto.id, usuario, 'Borrador de plan generado con IA', `${plan.tareas.length} tareas propuestas (${modelo})`)
-  emitirCambio(proyecto.id)
-  return borradorPlan
 }
 
-const versionDe = (borrador) => borrador?.ajustadoEn || borrador?.generadoEn || null
+// Nunca rechaza: el resultado (o el error) queda guardado en el borrador.
+async function generarEnSegundoPlano(proyecto, usuario, notasAdmin, trabajo) {
+  let resultado
+  try {
+    resultado = { borradorPlan: await armarBorradorPlan(proyecto, usuario, notasAdmin) }
+  } catch (err) {
+    resultado = { mensaje: mensajeDeFalla(err, 'Error generando el borrador del plan') }
+  }
+  try {
+    const escrito = await escribirBorrador(proyecto.id, (previo) => {
+      // Lo descartaron o lo volvieron a generar mientras la IA trabajaba.
+      if (previo?.trabajo !== trabajo) return SIN_CAMBIO
+      if (resultado.borradorPlan) return resultado.borradorPlan
+      const { trabajo: _t, estado: _e, ...resto } = previo
+      return { ...resto, estado: 'error', mensaje: resultado.mensaje, terminadoEn: new Date().toISOString() }
+    })
+    if (!escrito) return { descartado: true }
+    proyecto.proyecto = escrito
+    if (resultado.borradorPlan) {
+      await logEntry(proyecto.id, usuario, 'Borrador de plan generado con IA', `${resultado.borradorPlan.tareas.length} tareas propuestas (${resultado.borradorPlan.modelo})`).catch(() => {})
+      return { ok: true, borradorPlan: resultado.borradorPlan }
+    }
+    return { ok: false, mensaje: resultado.mensaje }
+  } catch (err) {
+    return { ok: false, mensaje: mensajeDeFalla(err, 'No se pudo guardar el plan generado') }
+  } finally {
+    emitirCambio(proyecto.id)
+  }
+}
 
-// Afinar el borrador conversando: la IA recibe el plan actual, lo que se ha
-// pedido antes y la instrucción nueva, y regresa el plan completo corregido.
-export async function ajustarBorradorPlan(proyecto, mensaje, usuario) {
-  const instruccion = typeof mensaje === 'string' ? mensaje.trim() : ''
-  if (!instruccion) throw errorConStatus('Escribe qué ajuste quieres en el plan', 400)
-  if (instruccion.length > MAX_MENSAJE) throw errorConStatus(`El mensaje es muy largo (máximo ${MAX_MENSAJE} caracteres)`, 400)
-  const borrador = proyecto.proyecto?.borradorPlan
-  if (!borrador) throw errorConStatus('No hay un borrador de plan', 404)
-  if (!proyecto.proyecto?.alcance) throw errorConStatus('Primero importa el alcance de la propuesta', 400)
+// La IA puede tardar varios minutos: se marca el borrador como "generando",
+// se responde de inmediato y el plan llega después por el aviso de cambios.
+// `terminado` es la promesa del trabajo (nunca rechaza) por si alguien quiere esperarlo.
+export async function iniciarGeneracionPlan(proyecto, usuario, { notas } = {}) {
+  validarParaGenerar(proyecto)
+  const notasAdmin = typeof notas === 'string' ? notas.trim().slice(0, MAX_MENSAJE) : ''
+  const trabajo = randomUUID()
+  const inicio = {
+    estado: 'generando',
+    trabajo,
+    iniciadoEn: new Date().toISOString(),
+    iniciadoPor: usuario,
+    ...(notasAdmin ? { notas: notasAdmin } : {}),
+  }
+  proyecto.proyecto = await escribirBorrador(proyecto.id, (previo) => {
+    if (previo?.estado === 'generando' && edadMs(previo.iniciadoEn) < ESPERA_REINTENTO_MS) {
+      throw errorConStatus('La IA ya está armando el plan de este proyecto — espera a que termine', 409)
+    }
+    if (previo?.ajustando) throw errorConStatus('La IA está aplicando un ajuste al plan — espera a que termine', 409)
+    return inicio
+  })
+  emitirCambio(proyecto.id)
+  const terminado = generarEnSegundoPlano(proyecto, usuario, notasAdmin, trabajo)
+  return { borradorPlan: inicio, trabajo, terminado }
+}
 
+async function calcularAjuste(proyecto, borrador, instruccion) {
   const [tareasExistentes, plantillas] = await datosParaElModelo(proyecto)
   const contexto = contextoDelProyecto(proyecto, tareasExistentes, plantillas, { revision: borrador.revisionSitio })
   const conversacion = Array.isArray(borrador.conversacion) ? borrador.conversacion.slice(-MAX_TURNOS) : []
@@ -342,32 +427,78 @@ export async function ajustarBorradorPlan(proyecto, mensaje, usuario) {
     'Aplica el ajuste al plan actual sin rehacer lo que no se pidió cambiar (conserva los "ref" de las tareas que se quedan) y respeta las reglas. Responde SOLO con JSON válido de esta forma: {"respuesta":"una o dos frases en español de lo que cambiaste","plan":{"fases":[...],"tareas":[...],"supuestos":[...],"preguntas":[...]}}',
   ].filter(Boolean).join('\n\n')
 
-  const { texto, modelo } = await generarTexto({ sistema: SISTEMA, mensajes: [{ role: 'user', content: pedido }], maxTokens: 12000 })
+  const { texto, modelo } = await generarTexto({ sistema: SISTEMA, mensajes: [{ role: 'user', content: pedido }], maxTokens: MAX_TOKENS_PLAN })
   const crudo = extraerJson(texto)
   const invalido = 'La IA respondió algo que no es un plan válido — el borrador anterior se conserva, intenta de nuevo'
   if (!crudo?.plan || typeof crudo.plan !== 'object') throw errorConStatus(invalido, 502)
   const plan = asegurarRevisionLocal(sanitizarPlan(crudo.plan, opcionesDeSanitizado(proyecto, contexto)), borrador.revisionSitio)
   if (!plan.tareas.length) throw errorConStatus('La IA dejó el plan sin tareas — el borrador anterior se conserva', 502)
   const respuesta = textoLimpio(crudo.respuesta, 1000).trim() || 'Listo, ajusté el plan.'
+  return { plan, modelo, respuesta }
+}
 
-  const vigente = await prisma.proyecto.findUnique({ where: { id: proyecto.id }, select: { proyecto: true } })
-  const borradorVigente = vigente?.proyecto?.borradorPlan
-  if (!borradorVigente || versionDe(borradorVigente) !== versionDe(borrador)) {
-    throw errorConStatus('El borrador cambió mientras la IA trabajaba — revisa la versión actual y vuelve a pedir el ajuste', 409)
+async function ajustarEnSegundoPlano(proyecto, borrador, instruccion, usuario, trabajoAjuste) {
+  let resultado
+  try {
+    resultado = await calcularAjuste(proyecto, borrador, instruccion)
+  } catch (err) {
+    resultado = { mensaje: mensajeDeFalla(err, 'Error ajustando el plan') }
   }
-  const ahora = new Date().toISOString()
-  const borradorPlan = {
-    ...borradorVigente,
-    ...plan,
-    modelo,
-    ajustadoEn: ahora,
-    conversacion: [...conversacion, { rol: 'usuario', texto: instruccion, fecha: ahora }, { rol: 'ia', texto: respuesta, fecha: ahora }].slice(-MAX_TURNOS),
+  try {
+    const ahora = new Date().toISOString()
+    let nuevo
+    const escrito = await escribirBorrador(proyecto.id, (previo) => {
+      if (previo?.trabajoAjuste !== trabajoAjuste) return SIN_CAMBIO
+      const base = quitarAjuste(previo)
+      if (!resultado.plan) {
+        nuevo = { ...base, ultimoError: { mensaje: resultado.mensaje, instruccion, fecha: ahora } }
+        return nuevo
+      }
+      const conversacion = Array.isArray(base.conversacion) ? base.conversacion.slice(-MAX_TURNOS) : []
+      nuevo = {
+        ...base,
+        ...resultado.plan,
+        modelo: resultado.modelo,
+        ajustadoEn: ahora,
+        conversacion: [...conversacion, { rol: 'usuario', texto: instruccion, fecha: ahora }, { rol: 'ia', texto: resultado.respuesta, fecha: ahora }].slice(-MAX_TURNOS),
+      }
+      return nuevo
+    })
+    if (!escrito) return { descartado: true }
+    proyecto.proyecto = escrito
+    if (!resultado.plan) return { ok: false, mensaje: resultado.mensaje }
+    await logEntry(proyecto.id, usuario, 'Borrador de plan ajustado con IA', instruccion.slice(0, 300)).catch(() => {})
+    return { ok: true, borradorPlan: nuevo }
+  } catch (err) {
+    return { ok: false, mensaje: mensajeDeFalla(err, 'No se pudo guardar el ajuste del plan') }
+  } finally {
+    emitirCambio(proyecto.id)
   }
-  proyecto.proyecto = { ...vigente.proyecto, borradorPlan }
-  await prisma.proyecto.update({ where: { id: proyecto.id }, data: { proyecto: proyecto.proyecto } })
-  await logEntry(proyecto.id, usuario, 'Borrador de plan ajustado con IA', instruccion.slice(0, 300))
+}
+
+// Afinar el borrador conversando: la IA recibe el plan actual, lo que se ha
+// pedido antes y la instrucción nueva, y regresa el plan completo corregido.
+// Corre en segundo plano; mientras tanto el borrador anterior sigue visible.
+export async function iniciarAjustePlan(proyecto, mensaje, usuario) {
+  const instruccion = typeof mensaje === 'string' ? mensaje.trim() : ''
+  if (!instruccion) throw errorConStatus('Escribe qué ajuste quieres en el plan', 400)
+  if (instruccion.length > MAX_MENSAJE) throw errorConStatus(`El mensaje es muy largo (máximo ${MAX_MENSAJE} caracteres)`, 400)
+  if (!proyecto.proyecto?.alcance) throw errorConStatus('Primero importa el alcance de la propuesta', 400)
+
+  const trabajoAjuste = randomUUID()
+  let borrador
+  proyecto.proyecto = await escribirBorrador(proyecto.id, (previo) => {
+    if (!previo) throw errorConStatus('No hay un borrador de plan', 404)
+    if (previo.estado === 'generando') throw errorConStatus('La IA todavía está armando el plan — espera a que termine', 409)
+    if (previo.estado === 'error') throw errorConStatus('No hay un plan que ajustar — vuelve a generarlo', 400)
+    if (previo.ajustando) throw errorConStatus('La IA ya está aplicando un ajuste — espera a que termine', 409)
+    const { ultimoError: _e, ...resto } = previo
+    borrador = resto
+    return { ...resto, ajustando: true, ajustandoDesde: new Date().toISOString(), ajustandoMensaje: instruccion, trabajoAjuste }
+  })
   emitirCambio(proyecto.id)
-  return borradorPlan
+  const terminado = ajustarEnSegundoPlano(proyecto, borrador, instruccion, usuario, trabajoAjuste)
+  return { borradorPlan: proyecto.proyecto.borradorPlan, trabajo: trabajoAjuste, terminado }
 }
 
 function esDiaHabil(fecha) {
@@ -454,8 +585,13 @@ export async function aplicarBorradorPlan(proyecto, { excluirRefs = [] } = {}, u
   const { filas, datosProyecto } = await prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT 1 FROM "proyectos" WHERE id = ${proyecto.id} FOR UPDATE`
     const actual = await tx.proyecto.findUnique({ where: { id: proyecto.id }, include: { tareas: true } })
-    const borrador = actual?.proyecto?.borradorPlan
+    const borrador = borradorPlanVigente(actual?.proyecto?.borradorPlan)
     if (!borrador) throw errorConStatus('No hay un borrador de plan para aplicar', 400)
+    if (borrador.estado === 'generando') throw errorConStatus('La IA todavía está armando el plan — espera a que termine', 409)
+    if (borrador.ajustando) throw errorConStatus('La IA está aplicando un ajuste al plan — espera a que termine', 409)
+    if (borrador.estado === 'error' || !Array.isArray(borrador.tareas)) {
+      throw errorConStatus('No se pudo generar el plan, no hay tareas que crear — vuelve a intentarlo', 409)
+    }
 
     const excluidas = new Set((Array.isArray(excluirRefs) ? excluirRefs : []).map(String))
     const elegidas = borrador.tareas.filter((t) => !excluidas.has(t.ref))

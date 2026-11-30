@@ -41,7 +41,7 @@ import EtiquetasProyecto from '../components/EtiquetasProyecto'
 import FechaEntregaProyecto from '../components/FechaEntregaProyecto'
 import PanelPagos from '../components/PanelPagos'
 import PanelAlcance from '../components/PanelAlcance'
-import PanelPlanIA from '../components/PanelPlanIA'
+import PanelPlanIA, { estadoBorradorPlan } from '../components/PanelPlanIA'
 import HiloComentarios from '../components/HiloComentarios'
 import SelectorResponsableRapido from '../components/SelectorResponsableRapido'
 import IconGoogleDrive from '../components/IconGoogleDrive'
@@ -828,7 +828,11 @@ export default function DetalleProyecto() {
           <div className="flex items-center gap-2">
             <Sparkles size={16} className="text-brand-600" />
             <h3 className="font-semibold text-slate-800 dark:text-ink-100 text-sm">
-              {proyecto.proyecto?.borradorPlan ? 'Hay un plan de trabajo por revisar' : 'Aún no hay un plan de trabajo'}
+              {{
+                generando: 'La IA está armando el plan…',
+                error: 'No se pudo generar el plan',
+                vacio: 'Aún no hay un plan de trabajo',
+              }[estadoBorradorPlan(proyecto.proyecto?.borradorPlan)] || 'Hay un plan de trabajo por revisar'}
             </h3>
           </div>
           {!esAdminRol ? (
