@@ -4,7 +4,7 @@ import { randomUUID } from 'crypto'
 // modelos en orden: si uno falla, prueba el siguiente.
 
 const BASE_POR_DEFECTO = 'https://opencode.ai/inference/go'
-const MODELOS_POR_DEFECTO = 'glm-5.3,glm-5.3-flash,kimi-k3'
+const MODELOS_POR_DEFECTO = 'glm-5.3-flash,glm-5.3,kimi-k3'
 // Los modelos con razonamiento tardan varios minutos en planes grandes; la
 // generación corre en segundo plano, así que el límite puede ser holgado.
 const TIEMPO_LIMITE_MS = 180_000
