@@ -4,7 +4,7 @@ import { randomUUID } from 'crypto'
 // modelos en orden: si uno falla, prueba el siguiente.
 
 const BASE_POR_DEFECTO = 'https://opencode.ai/inference/go'
-const MODELOS_POR_DEFECTO = 'glm-5.3,glm-5.3-flash,kimi-k3'
+const MODELOS_POR_DEFECTO = 'glm-5.3-flash,glm-5.3,kimi-k3'
 // Los modelos con razonamiento tardan varios minutos en planes grandes; la
 // generación corre en segundo plano, así que el límite puede ser holgado.
 const TIEMPO_LIMITE_MS = 180_000
@@ -95,7 +95,9 @@ async function llamar(modelo, opciones, sesion) {
   }
 }
 
-export async function generarTexto({ sistema, mensajes, maxTokens = 8000 }) {
+// `validar(texto)` permite descartar una respuesta que llegó pero no sirve
+// (p. ej. JSON roto) y probar con el siguiente modelo en vez de rendirse.
+export async function generarTexto({ sistema, mensajes, maxTokens = 8000, validar }) {
   if (!iaConfigurada()) {
     const error = new Error('La IA no está configurada en el servidor')
     error.status = 503
@@ -105,8 +107,12 @@ export async function generarTexto({ sistema, mensajes, maxTokens = 8000 }) {
   const sesion = randomUUID()
   for (const modelo of modelos()) {
     const resultado = await llamar(modelo, { sistema, mensajes, maxTokens }, sesion)
-    if (resultado.texto) return { texto: resultado.texto, modelo }
-    fallas.push(`${modelo}: ${resultado.codigo}`)
+    if (resultado.texto && (!validar || validar(resultado.texto))) return { texto: resultado.texto, modelo }
+    if (resultado.texto) {
+      // Sin la llave ni datos sensibles: es el texto del plan que propuso el modelo.
+      console.error(`IA ${modelo}: respuesta inválida (${resultado.texto.length} caracteres): ${resultado.texto.slice(0, 300).replace(/\s+/g, ' ')}`)
+    }
+    fallas.push(`${modelo}: ${resultado.texto ? 'respuesta inválida' : resultado.codigo}`)
   }
   const error = new Error(`La IA no respondió (${fallas.join(', ')})`)
   error.status = 502

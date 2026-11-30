@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { RefreshCw, Send } from 'lucide-react'
+import { RefreshCw, Send, Lightbulb } from 'lucide-react'
 import { generarBorradorPlan, ajustarBorradorPlan, aplicarBorradorPlan, descartarBorradorPlan } from '../data/api'
 
 const CHIP = 'text-[11px] px-1.5 py-0.5 rounded font-medium'
@@ -70,6 +70,19 @@ const POLL_MS = 10_000
 
 // Borrador del plan de trabajo que propone la IA desde el alcance contratado.
 // Nada se crea hasta que un admin lo aplica.
+// Mientras la IA trabaja: el foco de la marca encendido y pulsando. Con
+// "reducir movimiento" se queda encendido sin animar.
+function FocoPensando({ tamano = 18 }) {
+  return (
+    <span className="relative inline-flex shrink-0" style={{ width: tamano + 8, height: tamano + 8 }} aria-hidden="true">
+      <span className="absolute inset-0 rounded-full bg-brand-500/40 motion-safe:animate-ping" />
+      <span className="relative inline-flex items-center justify-center w-full h-full rounded-full bg-brand-500/15">
+        <Lightbulb size={tamano} className="text-brand-500 fill-brand-500/60 drop-shadow-[0_0_6px_rgba(248,190,0,0.8)] motion-safe:animate-pulse" />
+      </span>
+    </span>
+  )
+}
+
 export default function PanelPlanIA({ proyecto, onCambio }) {
   const alcance = proyecto.proyecto?.alcance
   const borrador = proyecto.proyecto?.borradorPlan
@@ -150,8 +163,8 @@ export default function PanelPlanIA({ proyecto, onCambio }) {
 
   if (estado === 'generando') {
     return (
-      <p className="flex items-center gap-2 text-sm text-slate-600 dark:text-ink-300">
-        <RefreshCw size={14} className="animate-spin shrink-0" />
+      <p className="flex items-center gap-3 text-sm text-slate-600 dark:text-ink-300" role="status">
+        <FocoPensando />
         La IA está armando el plan… (puede tardar unos minutos; puedes salir y volver)
       </p>
     )
@@ -256,7 +269,11 @@ export default function PanelPlanIA({ proyecto, onCambio }) {
             {ocupado === 'ajustar' || ajustando ? <RefreshCw size={14} className="animate-spin" /> : <Send size={14} />}
           </button>
         </form>
-        {ajustando && <p className="text-xs text-slate-500 dark:text-ink-300">Aplicando tu ajuste…</p>}
+        {ajustando && (
+          <p className="flex items-center gap-2 text-xs text-slate-500 dark:text-ink-300" role="status">
+            <FocoPensando tamano={14} /> Aplicando tu ajuste…
+          </p>
+        )}
         {!ajustando && borrador.ultimoError && (
           <p className="text-xs text-slate-500 dark:text-ink-300">No se pudo aplicar el ajuste: {borrador.ultimoError.mensaje}</p>
         )}

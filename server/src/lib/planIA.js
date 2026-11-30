@@ -126,11 +126,25 @@ export function extraerJson(texto) {
   const inicio = sinCercas.indexOf('{')
   const fin = sinCercas.lastIndexOf('}')
   if (inicio === -1 || fin <= inicio) return null
+  const candidato = sinCercas.slice(inicio, fin + 1)
   try {
-    return JSON.parse(sinCercas.slice(inicio, fin + 1))
+    return JSON.parse(candidato)
   } catch {
-    return null
+    // Los modelos a veces dejan comas colgando antes de } o ].
+    try {
+      return JSON.parse(candidato.replace(/,\s*([}\]])/g, '$1'))
+    } catch {
+      return null
+    }
   }
+}
+
+// El ajuste pide {respuesta, plan}; si el modelo devuelve el plan directo
+// (con "tareas" arriba) también se acepta.
+export function planDeAjuste(crudo) {
+  if (crudo?.plan && typeof crudo.plan === 'object') return { plan: crudo.plan, respuesta: crudo.respuesta }
+  if (Array.isArray(crudo?.tareas)) return { plan: crudo, respuesta: crudo.respuesta }
+  return null
 }
 
 function textoLimpio(valor, max) {
@@ -340,6 +354,7 @@ async function armarBorradorPlan(proyecto, usuario, notasAdmin) {
     sistema: SISTEMA,
     mensajes: [{ role: 'user', content: `Arma el plan de trabajo de este proyecto:\n${JSON.stringify(contexto, null, 2)}` }],
     maxTokens: MAX_TOKENS_PLAN,
+    validar: (t) => Array.isArray(extraerJson(t)?.tareas),
   })
 
   const crudo = extraerJson(texto)
@@ -427,10 +442,15 @@ async function calcularAjuste(proyecto, borrador, instruccion) {
     'Aplica el ajuste al plan actual sin rehacer lo que no se pidió cambiar (conserva los "ref" de las tareas que se quedan) y respeta las reglas. Responde SOLO con JSON válido de esta forma: {"respuesta":"una o dos frases en español de lo que cambiaste","plan":{"fases":[...],"tareas":[...],"supuestos":[...],"preguntas":[...]}}',
   ].filter(Boolean).join('\n\n')
 
-  const { texto, modelo } = await generarTexto({ sistema: SISTEMA, mensajes: [{ role: 'user', content: pedido }], maxTokens: MAX_TOKENS_PLAN })
-  const crudo = extraerJson(texto)
+  const { texto, modelo } = await generarTexto({
+    sistema: SISTEMA,
+    mensajes: [{ role: 'user', content: pedido }],
+    maxTokens: MAX_TOKENS_PLAN,
+    validar: (t) => !!planDeAjuste(extraerJson(t)),
+  })
+  const crudo = planDeAjuste(extraerJson(texto))
   const invalido = 'La IA respondió algo que no es un plan válido — el borrador anterior se conserva, intenta de nuevo'
-  if (!crudo?.plan || typeof crudo.plan !== 'object') throw errorConStatus(invalido, 502)
+  if (!crudo) throw errorConStatus(invalido, 502)
   const plan = asegurarRevisionLocal(sanitizarPlan(crudo.plan, opcionesDeSanitizado(proyecto, contexto)), borrador.revisionSitio)
   if (!plan.tareas.length) throw errorConStatus('La IA dejó el plan sin tareas — el borrador anterior se conserva', 502)
   const respuesta = textoLimpio(crudo.respuesta, 1000).trim() || 'Listo, ajusté el plan.'
