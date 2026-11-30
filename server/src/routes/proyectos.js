@@ -13,6 +13,7 @@ import { crmConfigurado } from '../lib/perfexClient.js'
 import { importarAlcance, cambiarEstadoConcepto } from '../lib/alcancePerfex.js'
 import { iaConfigurada } from '../lib/ia.js'
 import { iniciarGeneracionPlan, aplicarBorradorPlan, descartarBorradorPlan, iniciarAjustePlan } from '../lib/planIA.js'
+import { calcularReprogramacion, aplicarReprogramacion } from '../lib/fechasPlan.js'
 import tareasRouter from './tareas.js'
 import solicitudesRouter from './solicitudes.js'
 import notasRouter from './notas.js'
@@ -790,6 +791,38 @@ router.delete('/:slug/plan/borrador', requireAdmin, async (req, res) => {
     if (err.status) return res.status(err.status).json({ error: err.message })
     console.error(err)
     res.status(500).json({ error: 'Error interno' })
+  }
+})
+
+// GET /api/proyectos/:slug/fechas/reprogramacion — vista previa: cómo
+// quedarían entrega, etapas y fechas límite con el avance real. No escribe.
+router.get('/:slug/fechas/reprogramacion', requireAdmin, async (req, res) => {
+  try {
+    const p = await prisma.proyecto.findFirst({
+      where: { OR: [{ slug: req.params.slug }, { id: req.params.slug }] },
+      include: { tareas: true },
+    })
+    if (!p) return res.status(404).json({ error: 'Proyecto no encontrado' })
+    res.json(calcularReprogramacion(p))
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message })
+    console.error(err)
+    res.status(500).json({ error: 'Error calculando las fechas' })
+  }
+})
+
+// POST /api/proyectos/:slug/fechas/reprogramar — aplica la reprogramación,
+// sin tocar fechas puestas a mano.
+router.post('/:slug/fechas/reprogramar', requireAdmin, async (req, res) => {
+  try {
+    const p = await prisma.proyecto.findFirst({ where: { OR: [{ slug: req.params.slug }, { id: req.params.slug }] } })
+    if (!p) return res.status(404).json({ error: 'Proyecto no encontrado' })
+    const resultado = await aplicarReprogramacion(p, req.user.nombre)
+    res.json({ ok: true, ...resultado })
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message })
+    console.error(err)
+    res.status(500).json({ error: 'Error reprogramando las fechas' })
   }
 })
 

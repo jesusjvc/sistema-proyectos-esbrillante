@@ -12,6 +12,7 @@ import { vincularFactura, marcarPagadoDesdeInicio } from '../lib/pagosPerfex.js'
 import { importarAlcance, cambiarEstadoConcepto } from '../lib/alcancePerfex.js'
 import { iaConfigurada } from '../lib/ia.js'
 import { iniciarGeneracionPlan, aplicarBorradorPlan, iniciarAjustePlan, borradorPlanVigente } from '../lib/planIA.js'
+import { calcularReprogramacion, aplicarReprogramacion } from '../lib/fechasPlan.js'
 import { calcularAvance, getFaseActual, contarPendientesCliente, tieneRespuestaNueva } from '../lib/avance.js'
 import { calcularSalud, DIAS_INACTIVIDAD } from '../lib/salud.js'
 import { contarPorColumna, estadoDeColumna } from '../lib/kanban.js'
@@ -716,7 +717,7 @@ function buildServer(usuario, baseProto) {
     'aplicar_plan_ia',
     {
       title: 'Crear las tareas del borrador de plan IA',
-      description: 'Convierte el borrador de plan generado con generar_plan_ia en tareas reales del proyecto, con sus dependencias, ejecutor y duración. Se pueden dejar fuera tareas del borrador por su ref; las dependencias hacia ellas se quitan. Agrega al proyecto las fases del borrador que no existan. Al terminar, el borrador se borra. Solo admins.',
+      description: 'Convierte el borrador de plan generado con generar_plan_ia en tareas reales del proyecto, con sus dependencias, ejecutor y duración. Se pueden dejar fuera tareas del borrador por su ref; las dependencias hacia ellas se quitan. Agrega al proyecto las fases del borrador que no existan y calcula la entrega, las fechas de etapa y la fecha límite de cada tarea del equipo (días hábiles por dependencias y duración). Al terminar, el borrador se borra. Solo admins.',
       inputSchema: {
         slug: z.string().describe('Slug o ID del proyecto'),
         excluirRefs: z.array(z.string()).optional().describe('refs de las tareas del borrador que NO se deben crear (campo ref de cada tarea en generar_plan_ia o ver_proyecto)'),
@@ -729,6 +730,41 @@ function buildServer(usuario, baseProto) {
       try {
         const { creadas } = await aplicarBorradorPlan(p, { excluirRefs: excluirRefs || [] }, usuario.nombre)
         return ok(`Plan aplicado: ${creadas} tarea${creadas === 1 ? '' : 's'} creada${creadas === 1 ? '' : 's'}.`)
+      } catch (err) {
+        if (err.status) return fail(err.message)
+        throw err
+      }
+    },
+  )
+
+  server.registerTool(
+    'reprogramar_fechas',
+    {
+      title: 'Reprogramar las fechas del proyecto con el avance real',
+      description: 'Úsala cuando hay atrasos o desfase en el workflow y las fechas ya no cuadran. Recalcula con el avance real: las tareas completadas terminan el día en que se completaron y las pendientes o en curso empiezan hoy (o al terminar su dependencia) y duran sus duracionDias en días hábiles. Sin aplicar, solo muestra la vista previa (entrega estimada antes → después, etapas y fechas límite de tareas del equipo que cambian). Con aplicar=true guarda los cambios y queda en el Historial. Nunca pisa fechas puestas a mano. No aplica a proyectos continuos. Solo admins.',
+      inputSchema: {
+        slug: z.string().describe('Slug o ID del proyecto'),
+        aplicar: z.boolean().optional().describe('true para guardar las nuevas fechas; sin él (o false) solo devuelve la vista previa'),
+      },
+    },
+    async ({ slug, aplicar }) => {
+      if (usuario.rol !== 'ADMIN') return fail('Solo un admin puede reprogramar las fechas.')
+      const p = await getProyecto(slug)
+      if (!p) return fail(`No se encontró un proyecto con slug "${slug}".`)
+      try {
+        const r = aplicar ? await aplicarReprogramacion(p, usuario.nombre) : calcularReprogramacion(p)
+        if (!r.hayCambios) return ok('Las fechas ya están al día; no hay nada que reprogramar.')
+        const lineas = [aplicar ? 'Fechas reprogramadas.' : 'Vista previa (no se guardó nada; usa aplicar=true para guardar):']
+        if (r.entregaNueva !== r.entregaAntes) {
+          const desfase = r.diasDesfase != null ? ` (${r.diasDesfase >= 0 ? '+' : ''}${r.diasDesfase} días hábiles)` : ''
+          lineas.push(r.entregaManual
+            ? `Entrega: la calculada sería ${r.entregaNueva}${desfase}, pero se conserva ${r.entregaAntes} porque se puso a mano.`
+            : `Entrega: ${r.entregaAntes || 'sin fecha'} → ${r.entregaNueva}${desfase}`)
+        }
+        for (const f of r.fases) lineas.push(`Etapa ${f.numero}${f.nombre ? ` (${f.nombre})` : ''}: ${f.antes || 'sin fecha'} → ${f.nueva}`)
+        for (const t of r.tareas) lineas.push(`Tarea "${t.titulo}": ${t.antes || 'sin fecha'} → ${t.nueva}`)
+        if (r.fechasManuales) lineas.push(`Se respetan ${r.fechasManuales} fecha${r.fechasManuales === 1 ? '' : 's'} puesta${r.fechasManuales === 1 ? '' : 's'} a mano.`)
+        return ok(lineas.join('\n'))
       } catch (err) {
         if (err.status) return fail(err.message)
         throw err

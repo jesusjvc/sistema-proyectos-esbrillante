@@ -53,6 +53,8 @@ export const generarBorradorPlan = (slug, notas) => req('POST', `/api/proyectos/
 export const ajustarBorradorPlan = (slug, mensaje) => req('POST', `/api/proyectos/${slug}/plan/ajustar`, { mensaje })
 export const aplicarBorradorPlan = (slug, excluirRefs) => req('POST', `/api/proyectos/${slug}/plan/aplicar`, { excluirRefs })
 export const descartarBorradorPlan = (slug) => req('DELETE', `/api/proyectos/${slug}/plan/borrador`)
+export const verReprogramacionFechas = (slug) => req('GET', `/api/proyectos/${slug}/fechas/reprogramacion`)
+export const reprogramarFechas = (slug) => req('POST', `/api/proyectos/${slug}/fechas/reprogramar`)
 export const iniciarPausa = (slug, fase) => req('POST', `/api/proyectos/${slug}/pausa`, { fase })
 export const terminarPausa = (slug) => req('DELETE', `/api/proyectos/${slug}/pausa`)
 export const cerrarProyecto = (slug) => req('POST', `/api/proyectos/${slug}/cerrar`)

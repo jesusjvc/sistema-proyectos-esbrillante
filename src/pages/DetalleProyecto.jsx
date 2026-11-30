@@ -39,6 +39,7 @@ import PanelSolicitudes from '../components/PanelSolicitudes'
 import DescripcionProyecto from '../components/DescripcionProyecto'
 import EtiquetasProyecto from '../components/EtiquetasProyecto'
 import FechaEntregaProyecto from '../components/FechaEntregaProyecto'
+import ReprogramarFechas from '../components/ReprogramarFechas'
 import PanelPagos from '../components/PanelPagos'
 import PanelAlcance from '../components/PanelAlcance'
 import PanelPlanIA, { estadoBorradorPlan } from '../components/PanelPlanIA'
@@ -600,10 +601,13 @@ export default function DetalleProyecto() {
             {esContinuo ? (
               <div className="font-semibold text-slate-800 dark:text-ink-100 mt-0.5">Continuo</div>
             ) : (
-              <FechaEntregaProyecto
-                fecha={proyecto.proyecto.fechaEstimadaEntrega}
-                onGuardar={async (fecha) => { await actualizarFechaEntrega(proyecto.slug, fecha); await refresh() }}
-              />
+              <>
+                <FechaEntregaProyecto
+                  fecha={proyecto.proyecto.fechaEstimadaEntrega}
+                  onGuardar={async (fecha) => { await actualizarFechaEntrega(proyecto.slug, fecha); await refresh() }}
+                />
+                {esAdminRol && proyecto.tareas?.length > 0 && <ReprogramarFechas slug={proyecto.slug} onAplicado={refresh} />}
+              </>
             )}
           </div>
         </div>
