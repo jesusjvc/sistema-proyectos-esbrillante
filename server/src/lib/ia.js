@@ -95,7 +95,9 @@ async function llamar(modelo, opciones, sesion) {
   }
 }
 
-export async function generarTexto({ sistema, mensajes, maxTokens = 8000 }) {
+// `validar(texto)` permite descartar una respuesta que llegó pero no sirve
+// (p. ej. JSON roto) y probar con el siguiente modelo en vez de rendirse.
+export async function generarTexto({ sistema, mensajes, maxTokens = 8000, validar }) {
   if (!iaConfigurada()) {
     const error = new Error('La IA no está configurada en el servidor')
     error.status = 503
@@ -105,8 +107,12 @@ export async function generarTexto({ sistema, mensajes, maxTokens = 8000 }) {
   const sesion = randomUUID()
   for (const modelo of modelos()) {
     const resultado = await llamar(modelo, { sistema, mensajes, maxTokens }, sesion)
-    if (resultado.texto) return { texto: resultado.texto, modelo }
-    fallas.push(`${modelo}: ${resultado.codigo}`)
+    if (resultado.texto && (!validar || validar(resultado.texto))) return { texto: resultado.texto, modelo }
+    if (resultado.texto) {
+      // Sin la llave ni datos sensibles: es el texto del plan que propuso el modelo.
+      console.error(`IA ${modelo}: respuesta inválida (${resultado.texto.length} caracteres): ${resultado.texto.slice(0, 300).replace(/\s+/g, ' ')}`)
+    }
+    fallas.push(`${modelo}: ${resultado.texto ? 'respuesta inválida' : resultado.codigo}`)
   }
   const error = new Error(`La IA no respondió (${fallas.join(', ')})`)
   error.status = 502
