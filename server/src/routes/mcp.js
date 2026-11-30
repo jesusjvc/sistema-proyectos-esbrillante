@@ -11,7 +11,7 @@ import { materializarTareasDesdePlantilla } from '../lib/plantillaHelpers.js'
 import { vincularFactura, marcarPagadoDesdeInicio } from '../lib/pagosPerfex.js'
 import { importarAlcance, cambiarEstadoConcepto } from '../lib/alcancePerfex.js'
 import { iaConfigurada } from '../lib/ia.js'
-import { generarBorradorPlan, aplicarBorradorPlan, ajustarBorradorPlan } from '../lib/planIA.js'
+import { iniciarGeneracionPlan, aplicarBorradorPlan, iniciarAjustePlan, borradorPlanVigente } from '../lib/planIA.js'
 import { calcularAvance, getFaseActual, contarPendientesCliente, tieneRespuestaNueva } from '../lib/avance.js'
 import { calcularSalud, DIAS_INACTIVIDAD } from '../lib/salud.js'
 import { contarPorColumna, estadoDeColumna } from '../lib/kanban.js'
@@ -257,6 +257,31 @@ function resumenSiguiente(p, t) {
     ...(t.fechaLimite ? { fechaLimite: t.fechaLimite } : {}),
     ...(detalle.queHacer ? { queHacer: detalle.queHacer.slice(0, 400) } : detalle.descripcion ? { descripcion: detalle.descripcion.slice(0, 400) } : {}),
     ...(detalle.queEntregas ? { queEntregas: detalle.queEntregas.slice(0, 400) } : {}),
+  }
+}
+
+// El trabajo de la IA sigue en segundo plano aunque se acabe la espera; se
+// espera un rato para que un agente reciba el resultado en la misma llamada.
+const ESPERA_PLAN_MS = 4 * 60_000
+
+function esperarConLimite(promesa, ms) {
+  let temporizador
+  const limite = new Promise((resolve) => { temporizador = setTimeout(resolve, ms, null) })
+  return Promise.race([promesa, limite]).finally(() => clearTimeout(temporizador))
+}
+
+function resumenBorradorPlan(crudo) {
+  const b = borradorPlanVigente(crudo)
+  if (b.estado === 'generando') return { estado: 'generando', iniciadoEn: b.iniciadoEn, iniciadoPor: b.iniciadoPor }
+  if (b.estado === 'error') return { estado: 'error', mensaje: b.mensaje }
+  return {
+    estado: 'listo',
+    ...(b.ajustando ? { ajustando: true, ajuste: b.ajustandoMensaje } : {}),
+    ...(b.ultimoError ? { ultimoError: b.ultimoError.mensaje } : {}),
+    tareas: b.tareas.length,
+    refs: b.tareas.map(({ ref, titulo }) => `${ref}: ${titulo}`),
+    supuestos: b.supuestos,
+    preguntas: b.preguntas,
   }
 }
 
@@ -585,15 +610,16 @@ function buildServer(usuario, baseProto) {
       inputSchema: {
         slug: z.string().describe('Slug o ID del proyecto'),
         propuesta: z.string().describe('Número de la propuesta (ej. "PROEB-000467"), su id ("467") o su link del CRM'),
+        confirmarCompartida: z.boolean().optional().describe('true para ligarla aunque ya esté ligada a otro proyecto (p. ej. una propuesta con dos servicios que se trabajan por separado)'),
       },
     },
-    async ({ slug, propuesta }) => {
+    async ({ slug, propuesta, confirmarCompartida }) => {
       if (usuario.rol !== 'ADMIN') return fail('Solo un admin puede importar el alcance.')
       const p = await getProyecto(slug)
       if (!p) return fail(`No se encontró un proyecto con slug "${slug}".`)
       if (!crmConfigurado()) return fail('El CRM no está configurado en el servidor.')
       try {
-        const alcance = await importarAlcance(p, propuesta, usuario.nombre)
+        const alcance = await importarAlcance(p, propuesta, usuario.nombre, { confirmarCompartida: confirmarCompartida === true })
         return ok(JSON.stringify(alcance, null, 2))
       } catch (err) {
         if (err.status) return fail(err.message)
@@ -631,7 +657,7 @@ function buildServer(usuario, baseProto) {
     'generar_plan_ia',
     {
       title: 'Generar con IA el borrador del plan de trabajo',
-      description: 'La IA interna propone el plan de trabajo del proyecto a partir de su alcance contratado (importar_alcance primero): fases, tareas en orden con dependencias, quién las hace (equipo o cliente), si las ejecuta un agente de IA (Claude Code, OpenCode) una vez que una persona las inicia, duración en días, supuestos y preguntas por confirmar. Solo planea conceptos incluidos o confirmados. NO crea tareas: deja un borrador que se aplica con aplicar_plan_ia. Si el proyecto tiene sitio actual (contexto técnico, dominio o un dominio en el alcance), antes lo revisa (páginas, sitemap, tecnología); si no puede entrar, agrega como primera tarea que un agente local lo revise. Generarlo de nuevo reemplaza el borrador anterior. Se afina después con afinar_plan_ia. Puede tardar un par de minutos. Solo admins.',
+      description: 'La IA interna propone el plan de trabajo del proyecto a partir de su alcance contratado (importar_alcance primero): fases, tareas en orden con dependencias, quién las hace (equipo o cliente), si las ejecuta un agente de IA (Claude Code, OpenCode) una vez que una persona las inicia, duración en días, supuestos y preguntas por confirmar. Solo planea conceptos incluidos o confirmados. NO crea tareas: deja un borrador que se aplica con aplicar_plan_ia. Si el proyecto tiene sitio actual (contexto técnico, dominio o un dominio en el alcance), antes lo revisa (páginas, sitemap, tecnología); si no puede entrar, agrega como primera tarea que un agente local lo revise. Generarlo de nuevo reemplaza el borrador anterior. Se afina después con afinar_plan_ia. La IA trabaja en segundo plano: esta herramienta espera hasta 4 minutos y regresa el borrador si ya terminó; si no, avisa que sigue generando y el resultado se consulta después con ver_proyecto (borradorPlan.estado: generando, listo o error con su mensaje). Solo admins.',
       inputSchema: {
         slug: z.string().describe('Slug o ID del proyecto'),
         notas: z.string().max(2000).optional().describe('Contexto o indicaciones para la IA antes de armar el plan (ej. "el cliente ya tiene el contenido listo", "no incluyas redes sociales"). Tienen prioridad sobre las plantillas.'),
@@ -643,8 +669,12 @@ function buildServer(usuario, baseProto) {
       if (!p) return fail(`No se encontró un proyecto con slug "${slug}".`)
       if (!iaConfigurada()) return fail('La IA no está configurada en el servidor.')
       try {
-        const borrador = await generarBorradorPlan(p, usuario.nombre, { notas })
-        return ok(JSON.stringify(borrador, null, 2))
+        const { terminado } = await iniciarGeneracionPlan(p, usuario.nombre, { notas })
+        const resultado = await esperarConLimite(terminado, ESPERA_PLAN_MS)
+        if (!resultado) return ok('La IA sigue armando el plan en segundo plano. Revisa en unos minutos con ver_proyecto (borradorPlan.estado).')
+        if (resultado.descartado) return fail('El borrador se descartó o se volvió a generar mientras la IA trabajaba.')
+        if (!resultado.ok) return fail(`No se pudo generar el plan: ${resultado.mensaje}`)
+        return ok(JSON.stringify(resultado.borradorPlan, null, 2))
       } catch (err) {
         if (err.status) return fail(err.message)
         throw err
@@ -656,7 +686,7 @@ function buildServer(usuario, baseProto) {
     'afinar_plan_ia',
     {
       title: 'Afinar con IA el borrador del plan de trabajo',
-      description: 'Pide a la IA un ajuste al borrador de plan existente (generar_plan_ia primero), como en un chat: "quita las tareas de redes", "agrega una ronda de revisión más", "junta las fases 2 y 3". La IA recibe el plan actual y la conversación previa y regresa el plan completo corregido más una respuesta corta de lo que cambió. NO crea tareas: el borrador se sigue aplicando con aplicar_plan_ia. Si la IA responde algo inválido, el borrador anterior se conserva. Puede tardar un par de minutos. Solo admins.',
+      description: 'Pide a la IA un ajuste al borrador de plan existente (generar_plan_ia primero), como en un chat: "quita las tareas de redes", "agrega una ronda de revisión más", "junta las fases 2 y 3". La IA recibe el plan actual y la conversación previa y regresa el plan completo corregido más una respuesta corta de lo que cambió. NO crea tareas: el borrador se sigue aplicando con aplicar_plan_ia. Si la IA responde algo inválido, el borrador anterior se conserva. La IA trabaja en segundo plano: esta herramienta espera hasta 4 minutos y regresa el plan ajustado si ya terminó; si no, avisa que sigue ajustando y el resultado se consulta después con ver_proyecto (borradorPlan.ajustando / ultimoError). Solo admins.',
       inputSchema: {
         slug: z.string().describe('Slug o ID del proyecto'),
         instruccion: z.string().min(1).max(2000).describe('El ajuste que se quiere en el plan, en lenguaje natural'),
@@ -668,9 +698,13 @@ function buildServer(usuario, baseProto) {
       if (!p) return fail(`No se encontró un proyecto con slug "${slug}".`)
       if (!iaConfigurada()) return fail('La IA no está configurada en el servidor.')
       try {
-        const borrador = await ajustarBorradorPlan(p, instruccion, usuario.nombre)
-        const respuesta = borrador.conversacion.at(-1)?.texto || ''
-        return ok(`${respuesta}\n\n${JSON.stringify(borrador, null, 2)}`)
+        const { terminado } = await iniciarAjustePlan(p, instruccion, usuario.nombre)
+        const resultado = await esperarConLimite(terminado, ESPERA_PLAN_MS)
+        if (!resultado) return ok('La IA sigue aplicando el ajuste en segundo plano. Revisa en unos minutos con ver_proyecto (borradorPlan.ajustando).')
+        if (resultado.descartado) return fail('El borrador se descartó o se volvió a generar mientras la IA trabajaba.')
+        if (!resultado.ok) return fail(`No se pudo ajustar el plan (el borrador anterior se conserva): ${resultado.mensaje}`)
+        const respuesta = resultado.borradorPlan.conversacion.at(-1)?.texto || ''
+        return ok(`${respuesta}\n\n${JSON.stringify(resultado.borradorPlan, null, 2)}`)
       } catch (err) {
         if (err.status) return fail(err.message)
         throw err
@@ -712,9 +746,10 @@ function buildServer(usuario, baseProto) {
         numero: z.string().optional().describe('Número de factura de Perfex tal como aparece en el CRM (ej. "EB-002481") o su id interno'),
         destino: z.string().optional().describe('"anticipo" o "fase:<número>" (ej. "fase:3"). Requerido junto con numero'),
         pagadoDesdeInicio: z.boolean().optional().describe('true para marcar el proyecto como pagado por completo desde el inicio, sin factura'),
+        confirmarCompartida: z.boolean().optional().describe('true para ligar la factura aunque ya esté ligada a otro proyecto (una factura que cubre dos servicios)'),
       },
     },
-    async ({ slug, numero, destino, pagadoDesdeInicio }) => {
+    async ({ slug, numero, destino, pagadoDesdeInicio, confirmarCompartida }) => {
       if (usuario.rol !== 'ADMIN') return fail('Solo un admin puede ligar facturas o marcar pagos.')
       const p = await getProyecto(slug)
       if (!p) return fail(`No se encontró un proyecto con slug "${slug}".`)
@@ -725,7 +760,7 @@ function buildServer(usuario, baseProto) {
       if (!numero || !destino) return fail('Manda numero y destino ("anticipo" o "fase:<número>"), o pagadoDesdeInicio=true.')
       if (!crmConfigurado()) return fail('El CRM no está configurado en el servidor.')
       try {
-        const pago = await vincularFactura(p, { numero, destino }, usuario.nombre)
+        const pago = await vincularFactura(p, { numero, destino, confirmarCompartida: confirmarCompartida === true }, usuario.nombre)
         return ok(`Factura ${pago.numero} ligada a ${destino} — estado: ${pago.estado}, ${pago.porcentaje}% pagado. Status del proyecto: ${p.status}.`)
       } catch (err) {
         if (err.status) return fail(err.message)
@@ -855,7 +890,7 @@ function buildServer(usuario, baseProto) {
         // Lo contratado (de la propuesta de Perfex, sin precios) y el estado
         // de los pagos ligados — se omiten si el proyecto no los tiene.
         ...(p.proyecto?.alcance ? { alcance: { titulo: p.proyecto.alcance.titulo, conceptos: p.proyecto.alcance.conceptos.map(({ id, descripcion, detalle, estado }) => ({ id, descripcion, detalle, estado })) } } : {}),
-        ...(p.proyecto?.borradorPlan ? { borradorPlan: { tareas: p.proyecto.borradorPlan.tareas.length, refs: p.proyecto.borradorPlan.tareas.map(({ ref, titulo }) => `${ref}: ${titulo}`), supuestos: p.proyecto.borradorPlan.supuestos, preguntas: p.proyecto.borradorPlan.preguntas } } : {}),
+        ...(p.proyecto?.borradorPlan ? { borradorPlan: resumenBorradorPlan(p.proyecto.borradorPlan) } : {}),
         ...(p.proyecto?.pagos?.length ? { pagos: p.proyecto.pagos.map(({ numero, destino, estado, porcentaje }) => ({ numero, destino, estado, porcentaje })) } : {}),
       }
 

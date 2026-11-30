@@ -3,6 +3,7 @@ import { obtenerFactura, buscarFacturas, obtenerPropuesta, facturasDeCliente, ob
 import { activarTareasClienteDisponibles } from './tareaHelpers.js'
 import { logEntry } from './logEntry.js'
 import { emitirCambio } from './eventos.js'
+import { confirmarAlcanceConFactura } from './alcancePerfex.js'
 
 // Foco no maneja montos: de cada factura de Perfex guarda solo su número,
 // a qué corresponde (anticipo o una fase), su estado y el porcentaje pagado.
@@ -108,7 +109,7 @@ async function crmIdDelProyecto(proyecto) {
   return cliente?.crmId ? String(cliente.crmId) : null
 }
 
-export async function vincularFactura(proyecto, { numero, destino }, usuario) {
+export async function vincularFactura(proyecto, { numero, destino, confirmarCompartida = false }, usuario) {
   if (!destinoValido(destino, proyecto)) {
     const error = new Error('destino inválido — usa "anticipo" o "fase:<número>" de una fase existente')
     error.status = 400
@@ -129,6 +130,22 @@ export async function vincularFactura(proyecto, { numero, destino }, usuario) {
   }
 
   const facturaId = String(factura.id)
+  // Igual que con la propuesta: una factura de otro proyecto del mismo
+  // cliente solo se liga confirmándolo (p. ej. una factura por dos servicios).
+  const yaEsDeEste = (proyecto.proyecto?.pagos || []).some((pg) => pg.facturaId === facturaId)
+  if (!confirmarCompartida && !yaEsDeEste) {
+    const otro = await prisma.proyecto.findFirst({
+      where: { id: { not: proyecto.id }, proyecto: { path: ['pagos'], array_contains: [{ facturaId }] } },
+      select: { slug: true, cliente: true, proyecto: true },
+    })
+    if (otro) {
+      const nombre = [otro.cliente?.nombreComercial, otro.proyecto?.nombre].filter(Boolean).join(' · ') || otro.slug
+      const error = new Error(`La factura ${factura.formatted_number || facturaId} ya está ligada al proyecto "${nombre}". Confírmalo si cubre los dos.`)
+      error.status = 409
+      error.compartidaCon = otro.slug
+      throw error
+    }
+  }
   const pago = {
     facturaId,
     numero: factura.formatted_number || facturaId,
@@ -139,6 +156,11 @@ export async function vincularFactura(proyecto, { numero, destino }, usuario) {
   const pagos = (proyecto.proyecto?.pagos || []).filter((pg) => pg.facturaId !== facturaId)
   await guardarPagos(proyecto, [...pagos, pago])
   await logEntry(proyecto.id, usuario, 'Factura vinculada', `${pago.numero} → ${destino === 'anticipo' ? 'anticipo' : `fase ${destino.split(':')[1]}`} (${pago.estado}, ${pago.porcentaje}%)`)
+  try {
+    await confirmarAlcanceConFactura(proyecto, factura, usuario)
+  } catch (err) {
+    console.error('No se pudo confirmar el alcance con la factura:', err.message)
+  }
   await aplicarPagos(proyecto, usuario)
   emitirCambio(proyecto.id)
   return pago

@@ -34,7 +34,9 @@ export function conceptosDePropuesta(propuesta) {
   return [...(propuesta.items || [])]
     .sort((a, b) => Number(a.item_order) - Number(b.item_order))
     .map((it, i) => {
-      const opcional = String(it.is_optional) === '1'
+      // En las propuestas de EsBrillante los addons no siempre traen la marca
+      // de opcional en Perfex: solo lo dice el texto ("ADDON (opcional)").
+      const opcional = String(it.is_optional) === '1' || /\baddon\b|\(opcional\)/i.test(it.description || '')
       const seleccionado = String(it.is_selected) === '1'
       return {
         id: String(it.id || i + 1),
@@ -72,7 +74,17 @@ function errorConStatus(mensaje, status) {
   return error
 }
 
-export async function importarAlcance(proyecto, referencia, usuario) {
+// Una propuesta suele corresponder a un solo proyecto; ligarla a otro (p. ej.
+// una propuesta con dos servicios que se trabajan por separado) se permite
+// solo confirmándolo.
+export async function proyectoConMismaPropuesta(proyecto, propuestaId) {
+  return prisma.proyecto.findFirst({
+    where: { id: { not: proyecto.id }, proyecto: { path: ['alcance', 'propuestaId'], equals: String(propuestaId) } },
+    select: { slug: true, cliente: true, proyecto: true },
+  })
+}
+
+export async function importarAlcance(proyecto, referencia, usuario, { confirmarCompartida = false } = {}) {
   const id = idDePropuesta(referencia)
   if (!id) throw errorConStatus('No reconozco la propuesta — usa su número (PROEB-000467), su id o su link', 400)
   const propuesta = await obtenerPropuesta(id)
@@ -81,6 +93,17 @@ export async function importarAlcance(proyecto, referencia, usuario) {
   const crmId = await crmIdDelProyecto(proyecto)
   if (crmId && !(propuesta.rel_type === 'customer' && String(propuesta.rel_id) === crmId)) {
     throw errorConStatus('Esa propuesta es de otro cliente en Perfex', 400)
+  }
+
+  const yaEsDeEste = String(proyecto.proyecto?.alcance?.propuestaId || '') === String(propuesta.id)
+  if (!confirmarCompartida && !yaEsDeEste) {
+    const otro = await proyectoConMismaPropuesta(proyecto, propuesta.id)
+    if (otro) {
+      const nombre = [otro.cliente?.nombreComercial, otro.proyecto?.nombre].filter(Boolean).join(' · ') || otro.slug
+      const error = errorConStatus(`La propuesta #${propuesta.id} ya está ligada al proyecto "${nombre}". Confírmalo si de verdad se trabaja en los dos.`, 409)
+      error.compartidaCon = otro.slug
+      throw error
+    }
   }
 
   const conceptos = conceptosDePropuesta(propuesta)
@@ -120,4 +143,48 @@ export async function cambiarEstadoConcepto(proyecto, conceptoId, estado, usuari
   await logEntry(proyecto.id, usuario, 'Alcance actualizado', `${concepto.descripcion}: ${estado.replace('_', ' ')}`)
   emitirCambio(proyecto.id)
   return conceptos.find((c) => c.id === concepto.id)
+}
+
+// Palabras que identifican un servicio, sin las que solo lo etiquetan.
+const PALABRAS_ETIQUETA = new Set(['addon', 'opcional', 'incluye', 'otro', 'otra', 'para', 'con', 'del', 'los', 'las', 'una', 'sitio', 'servicio'])
+
+function palabrasDe(texto) {
+  return new Set(String(texto || '')
+    .normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((p) => p.length >= 4 && !/^\d+$/.test(p) && !PALABRAS_ETIQUETA.has(p)))
+}
+
+function conceptoEnFactura(concepto, itemsFactura) {
+  const propias = [...palabrasDe(concepto.descripcion)]
+  if (propias.length < 2) return false
+  return itemsFactura.some((item) => {
+    const deItem = palabrasDe(`${item.description || ''} ${item.long_description || ''}`)
+    return propias.filter((p) => deItem.has(p)).length / propias.length >= 0.5
+  })
+}
+
+// La factura es la confirmación de lo que el cliente realmente compró: si
+// detalla servicios (al menos un concepto del alcance aparece en ella), los
+// addons por confirmar que aparecen se confirman y los que no, se descartan.
+// Una factura genérica ("Anticipo 50%") no cambia nada.
+export async function confirmarAlcanceConFactura(proyecto, factura, usuario) {
+  const alcance = proyecto.proyecto?.alcance
+  const items = Array.isArray(factura?.items) ? factura.items : []
+  if (!alcance?.conceptos?.length || !items.length) return null
+  if (!alcance.conceptos.some((c) => conceptoEnFactura(c, items))) return null
+
+  const cambios = []
+  const conceptos = alcance.conceptos.map((c) => {
+    if (c.estado !== 'por_confirmar') return c
+    const estado = conceptoEnFactura(c, items) ? 'confirmado' : 'descartado'
+    cambios.push(`${c.descripcion}: ${estado}`)
+    return { ...c, estado }
+  })
+  if (!cambios.length) return null
+
+  proyecto.proyecto = { ...proyecto.proyecto, alcance: { ...alcance, conceptos } }
+  await prisma.proyecto.update({ where: { id: proyecto.id }, data: { proyecto: proyecto.proyecto } })
+  await logEntry(proyecto.id, usuario, 'Alcance confirmado con la factura', `${factura.formatted_number || factura.id} — ${cambios.join('; ')}`)
+  return cambios
 }

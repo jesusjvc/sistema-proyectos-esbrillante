@@ -12,7 +12,7 @@ import { confirmarAnticipo, vincularFactura, desvincularFactura, marcarPagadoDes
 import { crmConfigurado } from '../lib/perfexClient.js'
 import { importarAlcance, cambiarEstadoConcepto } from '../lib/alcancePerfex.js'
 import { iaConfigurada } from '../lib/ia.js'
-import { generarBorradorPlan, aplicarBorradorPlan, descartarBorradorPlan, ajustarBorradorPlan } from '../lib/planIA.js'
+import { iniciarGeneracionPlan, aplicarBorradorPlan, descartarBorradorPlan, iniciarAjustePlan } from '../lib/planIA.js'
 import tareasRouter from './tareas.js'
 import solicitudesRouter from './solicitudes.js'
 import notasRouter from './notas.js'
@@ -635,7 +635,8 @@ router.post('/:slug/pagos', requireAdmin, async (req, res) => {
     const p = await prisma.proyecto.findFirst({ where: { OR: [{ slug: req.params.slug }, { id: req.params.slug }] } })
     if (!p) return res.status(404).json({ error: 'Proyecto no encontrado' })
     if (!crmConfigurado()) return res.status(503).json({ error: 'El CRM no está configurado en el servidor' })
-    const pago = await vincularFactura(p, req.body || {}, req.user.nombre)
+    const { numero, destino, confirmarCompartida } = req.body || {}
+    const pago = await vincularFactura(p, { numero, destino, confirmarCompartida: confirmarCompartida === true }, req.user.nombre)
     res.json({ ok: true, pago, proyecto: p.proyecto, status: p.status })
   } catch (err) {
     if (err.status) return res.status(err.status).json({ error: err.message })
@@ -694,7 +695,7 @@ router.post('/:slug/alcance', requireAdmin, async (req, res) => {
     const p = await prisma.proyecto.findFirst({ where: { OR: [{ slug: req.params.slug }, { id: req.params.slug }] } })
     if (!p) return res.status(404).json({ error: 'Proyecto no encontrado' })
     if (!crmConfigurado()) return res.status(503).json({ error: 'El CRM no está configurado en el servidor' })
-    const alcance = await importarAlcance(p, req.body?.propuesta, req.user.nombre)
+    const alcance = await importarAlcance(p, req.body?.propuesta, req.user.nombre, { confirmarCompartida: req.body?.confirmarCompartida === true })
     // Si la propuesta ya se convirtió en factura, se liga como anticipo ahora
     // en vez de esperar a la revisión de cada hora. Mejor esfuerzo.
     try {
@@ -727,14 +728,16 @@ router.put('/:slug/alcance/conceptos/:conceptoId', requireAdmin, async (req, res
 
 // POST /api/proyectos/:slug/plan/borrador — la IA propone el plan de trabajo
 // a partir del alcance contratado. Queda como borrador hasta aplicarlo.
+// Responde 202 de inmediato: la IA trabaja en segundo plano (puede tardar
+// minutos y un proxy cortaría la petición) y el plan llega por eventos.
 router.post('/:slug/plan/borrador', requireAdmin, async (req, res) => {
   try {
     const p = await prisma.proyecto.findFirst({ where: { OR: [{ slug: req.params.slug }, { id: req.params.slug }] } })
     if (!p) return res.status(404).json({ error: 'Proyecto no encontrado' })
     if (!iaConfigurada()) return res.status(503).json({ error: 'La IA no está configurada en el servidor' })
     const notas = typeof req.body?.notas === 'string' ? req.body.notas.slice(0, 4000) : ''
-    const borradorPlan = await generarBorradorPlan(p, req.user.nombre, { notas })
-    res.json({ ok: true, borradorPlan })
+    await iniciarGeneracionPlan(p, req.user.nombre, { notas })
+    res.status(202).json({ ok: true, estado: 'generando' })
   } catch (err) {
     if (err.status) return res.status(err.status).json({ error: err.message })
     console.error(err)
@@ -743,7 +746,7 @@ router.post('/:slug/plan/borrador', requireAdmin, async (req, res) => {
 })
 
 // POST /api/proyectos/:slug/plan/ajustar — afina el borrador por chat:
-// { mensaje } con lo que el admin quiere cambiar.
+// { mensaje } con lo que el admin quiere cambiar. También en segundo plano (202).
 router.post('/:slug/plan/ajustar', requireAdmin, async (req, res) => {
   try {
     const p = await prisma.proyecto.findFirst({ where: { OR: [{ slug: req.params.slug }, { id: req.params.slug }] } })
@@ -752,8 +755,8 @@ router.post('/:slug/plan/ajustar', requireAdmin, async (req, res) => {
     if (typeof req.body?.mensaje !== 'string' || !req.body.mensaje.trim()) {
       return res.status(400).json({ error: 'Falta el mensaje con el ajuste' })
     }
-    const borradorPlan = await ajustarBorradorPlan(p, req.body.mensaje.slice(0, 4000), req.user.nombre)
-    res.json({ ok: true, borradorPlan })
+    await iniciarAjustePlan(p, req.body.mensaje.slice(0, 4000), req.user.nombre)
+    res.status(202).json({ ok: true, estado: 'ajustando' })
   } catch (err) {
     if (err.status) return res.status(err.status).json({ error: err.message })
     console.error(err)
