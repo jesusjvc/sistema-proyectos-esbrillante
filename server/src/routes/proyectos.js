@@ -635,7 +635,8 @@ router.post('/:slug/pagos', requireAdmin, async (req, res) => {
     const p = await prisma.proyecto.findFirst({ where: { OR: [{ slug: req.params.slug }, { id: req.params.slug }] } })
     if (!p) return res.status(404).json({ error: 'Proyecto no encontrado' })
     if (!crmConfigurado()) return res.status(503).json({ error: 'El CRM no está configurado en el servidor' })
-    const pago = await vincularFactura(p, req.body || {}, req.user.nombre)
+    const { numero, destino, confirmarCompartida } = req.body || {}
+    const pago = await vincularFactura(p, { numero, destino, confirmarCompartida: confirmarCompartida === true }, req.user.nombre)
     res.json({ ok: true, pago, proyecto: p.proyecto, status: p.status })
   } catch (err) {
     if (err.status) return res.status(err.status).json({ error: err.message })
@@ -694,7 +695,7 @@ router.post('/:slug/alcance', requireAdmin, async (req, res) => {
     const p = await prisma.proyecto.findFirst({ where: { OR: [{ slug: req.params.slug }, { id: req.params.slug }] } })
     if (!p) return res.status(404).json({ error: 'Proyecto no encontrado' })
     if (!crmConfigurado()) return res.status(503).json({ error: 'El CRM no está configurado en el servidor' })
-    const alcance = await importarAlcance(p, req.body?.propuesta, req.user.nombre)
+    const alcance = await importarAlcance(p, req.body?.propuesta, req.user.nombre, { confirmarCompartida: req.body?.confirmarCompartida === true })
     // Si la propuesta ya se convirtió en factura, se liga como anticipo ahora
     // en vez de esperar a la revisión de cada hora. Mejor esfuerzo.
     try {

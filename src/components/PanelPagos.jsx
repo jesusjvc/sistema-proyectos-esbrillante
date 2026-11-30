@@ -31,14 +31,20 @@ export default function PanelPagos({ proyecto, esAdmin, onCambio }) {
   const [destinoSugerida, setDestinoSugerida] = useState({})
   const sinAnticipo = !pagos.some((pg) => pg.destino === 'anticipo') && !proyecto.proyecto?.anticipoConfirmado && !pagadoDesdeInicio
 
-  async function ejecutar(accion) {
+  // Factura ya ligada a otro proyecto: el servidor responde 409 y se ofrece
+  // repetir la acción confirmándolo.
+  const [porConfirmar, setPorConfirmar] = useState(null)
+
+  async function ejecutar(accion, confirmarCompartida = false) {
     setOcupado(true)
     setError('')
+    setPorConfirmar(null)
     try {
-      await accion()
+      await accion(confirmarCompartida)
       await onCambio()
     } catch (err) {
       setError(err.message)
+      if (err.status === 409 && !confirmarCompartida) setPorConfirmar(() => accion)
     } finally {
       setOcupado(false)
     }
@@ -47,8 +53,8 @@ export default function PanelPagos({ proyecto, esAdmin, onCambio }) {
   async function agregar(e) {
     e.preventDefault()
     if (!numero.trim()) return
-    await ejecutar(async () => {
-      await vincularFactura(proyecto.slug, numero.trim(), destino)
+    await ejecutar(async (confirmarCompartida) => {
+      await vincularFactura(proyecto.slug, numero.trim(), destino, confirmarCompartida)
       setNumero('')
     })
   }
@@ -67,8 +73,8 @@ export default function PanelPagos({ proyecto, esAdmin, onCambio }) {
   }
 
   async function ligarSugerida(facturaId) {
-    await ejecutar(async () => {
-      await vincularFactura(proyecto.slug, facturaId, destinoSugerida[facturaId] || 'anticipo')
+    await ejecutar(async (confirmarCompartida) => {
+      await vincularFactura(proyecto.slug, facturaId, destinoSugerida[facturaId] || 'anticipo', confirmarCompartida)
       setSugerencias((prev) => (prev || []).filter((s) => s.facturaId !== facturaId))
     })
   }
@@ -200,6 +206,11 @@ export default function PanelPagos({ proyecto, esAdmin, onCambio }) {
       )}
 
       {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
+      {porConfirmar && (
+        <button onClick={() => ejecutar(porConfirmar, true)} disabled={ocupado} className="text-sm text-brand-700 dark:text-brand-300 hover:underline">
+          Sí, ligarla también a este proyecto
+        </button>
+      )}
     </div>
   )
 }

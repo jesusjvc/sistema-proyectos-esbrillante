@@ -585,15 +585,16 @@ function buildServer(usuario, baseProto) {
       inputSchema: {
         slug: z.string().describe('Slug o ID del proyecto'),
         propuesta: z.string().describe('Número de la propuesta (ej. "PROEB-000467"), su id ("467") o su link del CRM'),
+        confirmarCompartida: z.boolean().optional().describe('true para ligarla aunque ya esté ligada a otro proyecto (p. ej. una propuesta con dos servicios que se trabajan por separado)'),
       },
     },
-    async ({ slug, propuesta }) => {
+    async ({ slug, propuesta, confirmarCompartida }) => {
       if (usuario.rol !== 'ADMIN') return fail('Solo un admin puede importar el alcance.')
       const p = await getProyecto(slug)
       if (!p) return fail(`No se encontró un proyecto con slug "${slug}".`)
       if (!crmConfigurado()) return fail('El CRM no está configurado en el servidor.')
       try {
-        const alcance = await importarAlcance(p, propuesta, usuario.nombre)
+        const alcance = await importarAlcance(p, propuesta, usuario.nombre, { confirmarCompartida: confirmarCompartida === true })
         return ok(JSON.stringify(alcance, null, 2))
       } catch (err) {
         if (err.status) return fail(err.message)
@@ -712,9 +713,10 @@ function buildServer(usuario, baseProto) {
         numero: z.string().optional().describe('Número de factura de Perfex tal como aparece en el CRM (ej. "EB-002481") o su id interno'),
         destino: z.string().optional().describe('"anticipo" o "fase:<número>" (ej. "fase:3"). Requerido junto con numero'),
         pagadoDesdeInicio: z.boolean().optional().describe('true para marcar el proyecto como pagado por completo desde el inicio, sin factura'),
+        confirmarCompartida: z.boolean().optional().describe('true para ligar la factura aunque ya esté ligada a otro proyecto (una factura que cubre dos servicios)'),
       },
     },
-    async ({ slug, numero, destino, pagadoDesdeInicio }) => {
+    async ({ slug, numero, destino, pagadoDesdeInicio, confirmarCompartida }) => {
       if (usuario.rol !== 'ADMIN') return fail('Solo un admin puede ligar facturas o marcar pagos.')
       const p = await getProyecto(slug)
       if (!p) return fail(`No se encontró un proyecto con slug "${slug}".`)
@@ -725,7 +727,7 @@ function buildServer(usuario, baseProto) {
       if (!numero || !destino) return fail('Manda numero y destino ("anticipo" o "fase:<número>"), o pagadoDesdeInicio=true.')
       if (!crmConfigurado()) return fail('El CRM no está configurado en el servidor.')
       try {
-        const pago = await vincularFactura(p, { numero, destino }, usuario.nombre)
+        const pago = await vincularFactura(p, { numero, destino, confirmarCompartida: confirmarCompartida === true }, usuario.nombre)
         return ok(`Factura ${pago.numero} ligada a ${destino} — estado: ${pago.estado}, ${pago.porcentaje}% pagado. Status del proyecto: ${p.status}.`)
       } catch (err) {
         if (err.status) return fail(err.message)

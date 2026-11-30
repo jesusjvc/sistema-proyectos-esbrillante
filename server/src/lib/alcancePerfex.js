@@ -34,7 +34,9 @@ export function conceptosDePropuesta(propuesta) {
   return [...(propuesta.items || [])]
     .sort((a, b) => Number(a.item_order) - Number(b.item_order))
     .map((it, i) => {
-      const opcional = String(it.is_optional) === '1'
+      // En las propuestas de EsBrillante los addons no siempre traen la marca
+      // de opcional en Perfex: solo lo dice el texto ("ADDON (opcional)").
+      const opcional = String(it.is_optional) === '1' || /\baddon\b|\(opcional\)/i.test(it.description || '')
       const seleccionado = String(it.is_selected) === '1'
       return {
         id: String(it.id || i + 1),
@@ -72,7 +74,17 @@ function errorConStatus(mensaje, status) {
   return error
 }
 
-export async function importarAlcance(proyecto, referencia, usuario) {
+// Una propuesta suele corresponder a un solo proyecto; ligarla a otro (p. ej.
+// una propuesta con dos servicios que se trabajan por separado) se permite
+// solo confirmándolo.
+export async function proyectoConMismaPropuesta(proyecto, propuestaId) {
+  return prisma.proyecto.findFirst({
+    where: { id: { not: proyecto.id }, proyecto: { path: ['alcance', 'propuestaId'], equals: String(propuestaId) } },
+    select: { slug: true, cliente: true, proyecto: true },
+  })
+}
+
+export async function importarAlcance(proyecto, referencia, usuario, { confirmarCompartida = false } = {}) {
   const id = idDePropuesta(referencia)
   if (!id) throw errorConStatus('No reconozco la propuesta — usa su número (PROEB-000467), su id o su link', 400)
   const propuesta = await obtenerPropuesta(id)
@@ -81,6 +93,17 @@ export async function importarAlcance(proyecto, referencia, usuario) {
   const crmId = await crmIdDelProyecto(proyecto)
   if (crmId && !(propuesta.rel_type === 'customer' && String(propuesta.rel_id) === crmId)) {
     throw errorConStatus('Esa propuesta es de otro cliente en Perfex', 400)
+  }
+
+  const yaEsDeEste = String(proyecto.proyecto?.alcance?.propuestaId || '') === String(propuesta.id)
+  if (!confirmarCompartida && !yaEsDeEste) {
+    const otro = await proyectoConMismaPropuesta(proyecto, propuesta.id)
+    if (otro) {
+      const nombre = [otro.cliente?.nombreComercial, otro.proyecto?.nombre].filter(Boolean).join(' · ') || otro.slug
+      const error = errorConStatus(`La propuesta #${propuesta.id} ya está ligada al proyecto "${nombre}". Confírmalo si de verdad se trabaja en los dos.`, 409)
+      error.compartidaCon = otro.slug
+      throw error
+    }
   }
 
   const conceptos = conceptosDePropuesta(propuesta)
