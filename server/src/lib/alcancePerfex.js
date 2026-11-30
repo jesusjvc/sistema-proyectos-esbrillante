@@ -120,7 +120,9 @@ export async function importarAlcance(proyecto, referencia, usuario, { confirmar
     importadoEn: new Date().toISOString(),
     conceptos,
   }
-  proyecto.proyecto = { ...proyecto.proyecto, alcance }
+  // El "paquete" que muestran el dashboard y el MCP es lo contratado: sigue a
+  // la propuesta vinculada para no quedarse con la de un alta anterior.
+  proyecto.proyecto = { ...proyecto.proyecto, alcance, ...(alcance.titulo ? { paquete: alcance.titulo } : {}) }
   await prisma.proyecto.update({ where: { id: proyecto.id }, data: { proyecto: proyecto.proyecto } })
   const porConfirmar = conceptos.filter((c) => c.estado === 'por_confirmar').length
   await logEntry(proyecto.id, usuario, 'Alcance importado de Perfex', `${alcance.titulo} — ${conceptos.length} conceptos${porConfirmar ? `, ${porConfirmar} por confirmar` : ''}`)
