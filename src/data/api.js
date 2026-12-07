@@ -202,3 +202,8 @@ export async function completarTareaCliente(slug, tareaId, { texto, archivo, dat
   }
   return res.json()
 }
+
+// ─── WhatsApp ──────────────────────────────────────────────────────────────
+export const getMonitorWhatsapp = () => req('GET', '/api/whatsapp/monitor')
+export const sincronizarWhatsapp = () => req('POST', '/api/whatsapp/sincronizar')
+export const registrarWebhookWhatsapp = () => req('POST', '/api/whatsapp/webhook/registrar')

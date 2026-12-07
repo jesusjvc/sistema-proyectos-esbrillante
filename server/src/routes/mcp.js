@@ -40,6 +40,7 @@ import { dominioDesde } from '../lib/clientesCrm.js'
 import { crmConfigurado } from '../lib/perfexClient.js'
 import { resolverClienteTicket } from '../lib/resolverCliente.js'
 import { gruposDe } from './integracionesWhatsApp.js'
+import { actividadDeGrupo, datosMonitor } from '../lib/monitorWhatsapp.js'
 
 const router = Router()
 
@@ -123,6 +124,13 @@ async function getProyecto(slug) {
 // tiempo (puede ser inactividad real del grupo o que la sincronización esté
 // fallando — ej. la sesión de OpenWA caída), "sin_datos" si nunca llegó uno.
 const HORAS_SIN_SINCRONIZAR = 48
+
+const CAMPOS_ACTIVIDAD_GRUPO = ['ultimoMensajeEn', 'ultimoAutor', 'ultimoLado', 'ultimoClienteEn', 'ultimoEquipoEn']
+function actividadGuardada(p, nombreGrupo) {
+  const previo = (p.proyecto?.infoClave?.grupos || [])
+    .find((g) => g && String(g.nombre || '').trim().toLowerCase() === String(nombreGrupo || '').trim().toLowerCase())
+  return Object.fromEntries(CAMPOS_ACTIVIDAD_GRUPO.filter((c) => previo?.[c]).map((c) => [c, previo[c]]))
+}
 async function estadoGrupoWhatsapp(proyectoId, nombreGrupo, ahora = Date.now()) {
   const ultimo = await prisma.mensajeWhatsApp.findFirst({
     where: { proyectoId, grupo: nombreGrupo },
@@ -856,7 +864,10 @@ function buildServer(usuario, baseProto) {
           // grupoWhatsapp (forma legada) para no dejar dos fuentes de verdad.
           ...(infoClave.grupos !== undefined
             ? {
+                // La última actividad (la escribe la ingesta de WhatsApp) se
+                // conserva por nombre: no viene en lo que manda el agente.
                 grupos: infoClave.grupos.map((g) => ({
+                  ...actividadGuardada(p, g.nombre),
                   nombre: String(g.nombre).trim().slice(0, 200),
                   etiqueta: String(g.etiqueta || '').trim().slice(0, 80),
                   nota: String(g.nota || '').trim().slice(0, 500),
@@ -1178,7 +1189,7 @@ function buildServer(usuario, baseProto) {
     'listar_grupos_whatsapp',
     {
       title: 'Listar grupos de WhatsApp vinculados a un proyecto',
-      description: 'Lista los grupos de WhatsApp vinculados al proyecto (infoClave.grupos[] con canal "whatsapp") con la fecha de su último mensaje sincronizado y un indicador: "ok" (hubo mensaje en las últimas 48 h), "revisar" (pasaron más de 48 h desde el último mensaje — puede ser inactividad real del grupo o que la sincronización esté fallando, ej. la sesión de OpenWA caída) o "sin_datos" (nunca llegó un mensaje de ese grupo). Cálculo puro sobre los mensajes ya recibidos — no consulta OpenWA en vivo.',
+      description: 'Lista los grupos de WhatsApp vinculados al proyecto (infoClave.grupos[] con canal "whatsapp") con la fecha de su último mensaje sincronizado y un indicador: "ok" (hubo mensaje en las últimas 48 h), "revisar" (pasaron más de 48 h desde el último mensaje — puede ser inactividad real del grupo o que la sincronización esté fallando, ej. la sesión de OpenWA caída) o "sin_datos" (nunca llegó un mensaje de ese grupo). Cálculo puro sobre los mensajes ya recibidos — no consulta OpenWA en vivo. Incluye la última actividad guardada del grupo (persiste más allá de los 7 días de mensajes): ultimoMensajeEn, ultimoAutor, ultimoLado ("cliente" | "equipo" | "desconocido"), ultimoClienteEn, ultimoEquipoEn y esperando ("equipo" si el último mensaje fue del cliente y nadie del equipo respondió después, "cliente" si el último fue del equipo) con horasEsperando.',
       inputSchema: {
         slug: z.string().describe('Slug o ID del proyecto'),
       },
@@ -1194,10 +1205,45 @@ function buildServer(usuario, baseProto) {
       const resultado = []
       for (const g of grupos) {
         const { ultimoMensaje, estado } = await estadoGrupoWhatsapp(p.id, g.nombre, ahora)
-        resultado.push({ nombre: g.nombre, ...(g.etiqueta ? { etiqueta: g.etiqueta } : {}), ultimoMensaje, estado })
+        const { ultimoMensajeEn, ultimoAutor, ultimoLado, ultimoClienteEn, ultimoEquipoEn, esperando, horasEsperando } = actividadDeGrupo(p, g.nombre, ahora)
+        resultado.push({
+          nombre: g.nombre,
+          ...(g.etiqueta ? { etiqueta: g.etiqueta } : {}),
+          ultimoMensaje,
+          estado,
+          ultimoMensajeEn,
+          ultimoAutor,
+          ultimoLado,
+          ultimoClienteEn,
+          ultimoEquipoEn,
+          esperando,
+          horasEsperando,
+        })
       }
 
       return ok(JSON.stringify({ slug: p.slug, grupos: resultado }, null, 2))
+    },
+  )
+
+  server.registerTool(
+    'monitor_whatsapp',
+    {
+      title: 'Monitor de grupos de WhatsApp',
+      description: 'Estado de la sesión de WhatsApp en OpenWA (configurada, estado "conectado" | "desconectado" | null si nunca se revisó, desde cuándo, última revisión y mensaje) y, por cada grupo de WhatsApp de los proyectos activos, su última actividad: quién habló al último (ultimoAutor, ultimoLado "cliente" | "equipo" | "desconocido"), ultimoClienteEn, ultimoEquipoEn, esperando ("equipo" = el cliente escribió y nadie del equipo ha respondido; "cliente" = el equipo fue el último), horasEsperando y sincronizacion ("ok" < 48 h, "revisar", "sin_dato"). Úsala para saber qué grupos tienen al cliente esperando respuesta.',
+      inputSchema: {
+        slug: z.string().optional().describe('Slug o ID de un proyecto para ver solo sus grupos; omítelo para todos los proyectos activos'),
+        soloEsperandoEquipo: z.boolean().optional().describe('true = solo los grupos donde el cliente espera respuesta del equipo, del que más lleva esperando al que menos'),
+      },
+    },
+    async ({ slug, soloEsperandoEquipo }) => {
+      const datos = await datosMonitor({ slug })
+      if (slug && !datos.grupos.length) return fail(`El proyecto "${slug}" no está activo o no tiene grupos de WhatsApp vinculados.`)
+      if (soloEsperandoEquipo) {
+        datos.grupos = datos.grupos
+          .filter((g) => g.esperando === 'equipo')
+          .sort((a, b) => (b.horasEsperando || 0) - (a.horasEsperando || 0))
+      }
+      return ok(JSON.stringify(datos, null, 2))
     },
   )
 
@@ -1229,6 +1275,7 @@ function buildServer(usuario, baseProto) {
       if (accion === 'vincular') {
         const previo = idx >= 0 ? actuales[idx] : null
         const entrada = {
+          ...(previo || {}),
           nombre: nombreLimpio.slice(0, 200),
           etiqueta: String(etiqueta ?? previo?.etiqueta ?? '').trim().slice(0, 80),
           nota: String(nota ?? previo?.nota ?? '').trim().slice(0, 500),

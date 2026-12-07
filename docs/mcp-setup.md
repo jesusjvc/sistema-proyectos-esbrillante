@@ -131,6 +131,7 @@ Guarda el slug que devuelva — todas las demás tools lo piden como primer argu
 | `cambiar_tipo_proyecto(slug, tipo)` | Convertir un proyecto entre `finito` (fases) y `continuo` (tablero Kanban) |
 | `editar_proyecto(slug, nombre?, descripcion?, fechaEstimadaEntrega?, infoClave?)` | Renombrar el proyecto (ej. "Sitio Web"; se muestra como "Cliente · Nombre"), actualizar la descripción, la fecha estimada o la info clave (dominio, grupoWhatsapp, extras) |
 | `mover_a_revision(slug, tareaId)` | (Solo continuos) mover una tarjeta del Kanban a la columna Revisión |
+| `monitor_whatsapp(slug?, soloEsperandoEquipo?)` | Estado de la sesión de WhatsApp (OpenWA) y última actividad por grupo: quién habló al último (cliente/equipo) y cuántas horas lleva esperando respuesta |
 | `crear_solicitud_interna(slug, titulo, ...)` | Registrar un ticket llegado por fuera del portal (WhatsApp, teléfono, detectado por el equipo) en la cola de un proyecto continuo |
 | `comentar_actividad(slug, tareaId, mensaje, mencionar?)` | Comentario interno sobre una tarea (nunca visible al cliente); con `mencionar` notifica por correo |
 | `listar_prototipos(proyectoSlug?)` | Prototipos publicados en prototipos.esbrillante.mx y sus comentarios pendientes |
