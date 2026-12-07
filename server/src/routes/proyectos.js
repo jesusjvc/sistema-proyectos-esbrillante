@@ -549,8 +549,17 @@ router.put('/:slug/info-clave', requireAuth, async (req, res) => {
     if (dominio !== undefined) infoClave.dominio = (dominio || '').trim().slice(0, 200) || null
     if (grupoWhatsapp !== undefined) infoClave.grupoWhatsapp = (grupoWhatsapp || '').trim().slice(0, 200) || null
     if (grupos !== undefined) {
+      // La última actividad de cada grupo la escribe la sincronización, no el
+      // panel: se conserva la del grupo con el mismo nombre al reescribir.
+      const actividadPrevia = new Map((p.proyecto?.infoClave?.grupos || [])
+        .filter((g) => g?.nombre)
+        .map((g) => {
+          const { nombre, etiqueta, nota, canal, ...actividad } = g
+          return [nombre.trim().toLowerCase(), actividad]
+        }))
       infoClave.grupos = grupos
         .map((g) => ({
+          ...(actividadPrevia.get(g.nombre.trim().toLowerCase()) || {}),
           nombre: g.nombre.trim().slice(0, 200),
           etiqueta: (g.etiqueta || '').trim().slice(0, 80),
           nota: (g.nota || '').trim().slice(0, 500),

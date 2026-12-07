@@ -34,9 +34,20 @@ Se aplican solas: el backend arranca con `prisma migrate deploy && node src/app.
 - `CLIENT_URL` lleva los dos dominios del panel separados por coma (CORS).
 - El frontend recibe `VITE_API_URL` y `VITE_GOOGLE_CLIENT_ID` como build args (ver `Dockerfile.frontend`).
 
+## WhatsApp vía OpenWA en línea
+
+Cuando el OpenWA en línea esté listo, en la app del backend:
+
+1. `OPENWA_URL` (ej. `https://openwa.ejemplo.mx`, sin `/api`) como env plana; `OPENWA_API_KEY` y `OPENWA_WEBHOOK_SECRET` (aleatorio, mín. 16 caracteres: `openssl rand -hex 24`) como secrets; `OPENWA_SESION` solo si OpenWA tiene más de una sesión. Si OpenWA está detrás de autenticación básica del proxy (Caddy de LevelRail): `OPENWA_BASIC_USER` (env plana) y `OPENWA_BASIC_PASS` (secret). Reiniciar la app.
+2. Registrar el webhook una vez, como admin con sesión en el panel: `POST https://api-proyectos.esbrillante.mx/api/whatsapp/webhook/registrar` (sin body; usa `/api/integraciones/whatsapp/webhook` y el secreto). Si ya existe uno con la misma URL, lo actualiza.
+3. `POST /api/whatsapp/sincronizar` (admin) revisa la sesión y trae lo pendiente sin esperar a los timers; `GET /api/whatsapp/monitor` muestra el estado.
+4. Comprobar que llegan mensajes nuevos (pantalla del monitor o `monitor_whatsapp` en el MCP) y apagar el puente local (`whatsapp-bridge/`). Mientras convivan, los mensajes repetidos se descartan.
+
+Si la sesión se cae, llega un aviso por Google Chat y la campana de los admins con los pasos para reconectar (QR en el dashboard de OpenWA o código de emparejamiento).
+
 ## Fuera de LevelRail
 
-- `whatsapp-bridge/` y `correo-bridge/` corren en la máquina del equipo (systemd de usuario), no en el servidor. Apuntan a la API por `FOCO_URL`.
+- `whatsapp-bridge/` y `correo-bridge/` corren en la máquina del equipo (systemd de usuario), no en el servidor. Apuntan a la API por `FOCO_URL`. `whatsapp-bridge/` se retira una vez que OpenWA en línea esté funcionando (ver arriba).
 
 ## Verificar
 

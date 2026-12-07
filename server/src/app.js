@@ -8,6 +8,7 @@ import proyectosRouter from './routes/proyectos.js'
 import tareasRouter from './routes/tareas.js'
 import miembrosRouter from './routes/miembros.js'
 import integracionesWhatsAppRouter from './routes/integracionesWhatsApp.js'
+import whatsappRouter from './routes/whatsapp.js'
 import integracionesCorreoRouter from './routes/integracionesCorreo.js'
 import clienteRouter from './routes/cliente.js'
 import clientesRouter from './routes/clientes.js'
@@ -27,6 +28,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 import { revisarRecordatoriosVencidos } from './lib/recordatorios.js'
 import { sincronizarGoogleChat } from './lib/chatSync.js'
 import { sincronizarPagosPerfex } from './lib/pagosPerfex.js'
+import { openwaConfigurado } from './lib/openwa.js'
+import { reconciliarWhatsApp, revisarSesionWhatsapp } from './lib/monitorWhatsapp.js'
 
 const app = express()
 const PORT = process.env.PORT || 3001
@@ -58,7 +61,9 @@ app.use(cors({
   origin: origenesPermitidos,
   credentials: true,
 }))
-app.use(express.json({ limit: '2mb' }))
+// El cuerpo crudo se conserva para validar firmas HMAC de webhooks (OpenWA
+// firma los bytes exactos que envía, no el JSON re-serializado).
+app.use(express.json({ limit: '2mb', verify: (req, res, buf) => { req.rawBody = buf } }))
 app.use(express.urlencoded({ extended: true }))
 app.use(cookieParser())
 
@@ -77,6 +82,7 @@ app.use('/api/cliente', clienteRouter)
 app.use('/api/clientes', clientesRouter)
 app.use('/api/incidencias', incidenciasRouter)
 app.use('/api/integraciones/whatsapp', integracionesWhatsAppRouter)
+app.use('/api/whatsapp', whatsappRouter)
 app.use('/api/integraciones/correo', integracionesCorreoRouter)
 app.use('/mcp', mcpRouter)
 app.use('/api/eventos', eventosRouter)
@@ -116,3 +122,20 @@ sincronizarPagosPerfex().catch((err) => console.error('Error sincronizando pagos
 setInterval(() => {
   sincronizarPagosPerfex().catch((err) => console.error('Error sincronizando pagos de Perfex:', err))
 }, 60 * 60 * 1000)
+
+// WhatsApp vía OpenWA en línea (solo si OPENWA_URL/OPENWA_API_KEY están
+// puestas): la sesión se revisa cada 5 min (alerta si se cae) y cada 15 min
+// se reconcilia lo que el webhook no haya entregado.
+if (openwaConfigurado()) {
+  const revisarYReconciliar = () => revisarSesionWhatsapp()
+    .catch((err) => console.error('Error revisando la sesión de WhatsApp:', err))
+    .then(() => reconciliarWhatsApp())
+    .catch((err) => console.error('Error reconciliando WhatsApp:', err))
+  revisarYReconciliar()
+  setInterval(() => {
+    revisarSesionWhatsapp().catch((err) => console.error('Error revisando la sesión de WhatsApp:', err))
+  }, 5 * 60 * 1000)
+  setInterval(() => {
+    reconciliarWhatsApp().catch((err) => console.error('Error reconciliando WhatsApp:', err))
+  }, 15 * 60 * 1000)
+}

@@ -142,11 +142,26 @@ model MensajeWhatsApp {
   autor        String
   texto        String
   fechaMensaje DateTime
+  // Id del mensaje en WhatsApp (sufijo de la clave de OpenWA) — el webhook y
+  // la reconciliación pueden traer el mismo mensaje; el índice único lo
+  // guarda una sola vez. Nulo en lo que sube el puente local o Google Chat.
+  idExterno    String?
 
   creadoEn DateTime @default(now())
 
+  @@unique([proyectoId, idExterno])
   @@index([proyectoId, fechaMensaje])
   @@map("mensajes_whatsapp")
+}
+
+// Estado interno clave → valor que debe sobrevivir reinicios del server
+// (ej. la sesión de OpenWA y el enfriamiento de sus alertas).
+model ConfigSistema {
+  clave         String   @id
+  valor         Json
+  actualizadoEn DateTime @updatedAt
+
+  @@map("config_sistema")
 }
 
 // Cliente real (persona/negocio), independiente de cuántos Proyecto tenga.
