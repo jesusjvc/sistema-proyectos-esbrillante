@@ -13,6 +13,15 @@ function config() {
   }
 }
 
+// La instancia en línea está detrás de Caddy con autenticación básica, además
+// de la llave propia de OpenWA: se mandan las dos cuando hay usuario.
+function autenticacionProxy() {
+  const usuario = process.env.OPENWA_BASIC_USER
+  if (!usuario) return {}
+  const clave = process.env.OPENWA_BASIC_PASS || ''
+  return { Authorization: `Basic ${Buffer.from(`${usuario}:${clave}`).toString('base64')}` }
+}
+
 export function openwaConfigurado() {
   const { url, llave } = config()
   return !!(url && llave)
@@ -35,7 +44,7 @@ async function llamar(ruta, { method = 'GET', body } = {}) {
   try {
     res = await fetch(`${url}/api${ruta}`, {
       method,
-      headers: { 'X-API-Key': llave, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      headers: { 'X-API-Key': llave, ...autenticacionProxy(), ...(body ? { 'Content-Type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(TIMEOUT_MS),
     })

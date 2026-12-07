@@ -38,7 +38,7 @@ Se aplican solas: el backend arranca con `prisma migrate deploy && node src/app.
 
 Cuando el OpenWA en línea esté listo, en la app del backend:
 
-1. `OPENWA_URL` (ej. `https://openwa.ejemplo.mx`, sin `/api`) como env plana; `OPENWA_API_KEY` y `OPENWA_WEBHOOK_SECRET` (aleatorio, mín. 16 caracteres: `openssl rand -hex 24`) como secrets; `OPENWA_SESION` solo si OpenWA tiene más de una sesión. Reiniciar la app.
+1. `OPENWA_URL` (ej. `https://openwa.ejemplo.mx`, sin `/api`) como env plana; `OPENWA_API_KEY` y `OPENWA_WEBHOOK_SECRET` (aleatorio, mín. 16 caracteres: `openssl rand -hex 24`) como secrets; `OPENWA_SESION` solo si OpenWA tiene más de una sesión. Si OpenWA está detrás de autenticación básica del proxy (Caddy de LevelRail): `OPENWA_BASIC_USER` (env plana) y `OPENWA_BASIC_PASS` (secret). Reiniciar la app.
 2. Registrar el webhook una vez, como admin con sesión en el panel: `POST https://api-proyectos.esbrillante.mx/api/whatsapp/webhook/registrar` (sin body; usa `/api/integraciones/whatsapp/webhook` y el secreto). Si ya existe uno con la misma URL, lo actualiza.
 3. `POST /api/whatsapp/sincronizar` (admin) revisa la sesión y trae lo pendiente sin esperar a los timers; `GET /api/whatsapp/monitor` muestra el estado.
 4. Comprobar que llegan mensajes nuevos (pantalla del monitor o `monitor_whatsapp` en el MCP) y apagar el puente local (`whatsapp-bridge/`). Mientras convivan, los mensajes repetidos se descartan.
