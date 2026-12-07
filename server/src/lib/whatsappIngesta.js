@@ -96,10 +96,20 @@ async function nombresDelEquipo() {
 
 // Guarda en infoClave.grupos[] la última actividad del grupo — persiste más
 // allá de la retención de 7 días de los mensajes. Solo avanza, nunca retrocede.
+// Corre en cada mensaje: con la fila bloqueada se relee y se escribe en la
+// misma transacción, para no pisar un cambio que un usuario guardó en el
+// proyecto (Info clave, fechas, fases) entre la lectura y la escritura.
 async function actualizarActividad(proyectoId, nombreRegistrado, clasificados) {
   if (!clasificados.length) return
-  const fresco = await prisma.proyecto.findUnique({ where: { id: proyectoId } })
-  if (!fresco) return
+  await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT 1 FROM "proyectos" WHERE id = ${proyectoId} FOR UPDATE`
+    const fresco = await tx.proyecto.findUnique({ where: { id: proyectoId } })
+    if (fresco) await escribirActividad(tx, fresco, nombreRegistrado, clasificados)
+  })
+}
+
+async function escribirActividad(tx, fresco, nombreRegistrado, clasificados) {
+  const proyectoId = fresco.id
   const infoClave = { ...(fresco.proyecto?.infoClave || {}) }
   let grupos = Array.isArray(infoClave.grupos) ? [...infoClave.grupos] : []
   let idx = grupos.findIndex((g) => g && grupoNormalizado(g.nombre) === grupoNormalizado(nombreRegistrado))
@@ -133,7 +143,7 @@ async function actualizarActividad(proyectoId, nombreRegistrado, clasificados) {
 
   grupos[idx] = entrada
   infoClave.grupos = grupos
-  await prisma.proyecto.update({ where: { id: proyectoId }, data: { proyecto: { ...fresco.proyecto, infoClave } } })
+  await tx.proyecto.update({ where: { id: proyectoId }, data: { proyecto: { ...fresco.proyecto, infoClave } } })
 }
 
 // mensajes: [{ autor, texto, fecha, idExterno?, telefono?, saliente? }].

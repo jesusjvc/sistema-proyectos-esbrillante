@@ -321,7 +321,7 @@ export function actividadDeGrupo(proyecto, nombreGrupo, ahora = Date.now()) {
 async function completarDesdeMensajes(proyecto, nombreGrupo, actividad, nombresEquipo, telSesion) {
   if (actividad.ultimoMensajeEn) return actividad
   const m = await prisma.mensajeWhatsApp.findFirst({
-    where: { proyectoId: proyecto.id, grupo: nombreGrupo },
+    where: { proyectoId: proyecto.id, grupo: { equals: nombreGrupo, mode: 'insensitive' } },
     orderBy: { fechaMensaje: 'desc' },
   })
   if (!m) return actividad
