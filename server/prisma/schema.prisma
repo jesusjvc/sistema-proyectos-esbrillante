@@ -31,6 +31,9 @@ model User {
   // Google (ej. webmaster@ para el usuario jesus@). Solo login con Google:
   // la contraseña y todos los correos del sistema siguen ligados al principal.
   emailsAlternos String[] @default([])
+  // Teléfono de WhatsApp con lada de país, solo dígitos (52XXXXXXXXXX): con él
+  // se agrega a la persona a los grupos que se crean desde Foco.
+  whatsapp       String?
 
   apiKeys        ApiKey[]
   notificaciones Notificacion[]

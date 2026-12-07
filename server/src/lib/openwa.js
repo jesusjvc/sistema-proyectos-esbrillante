@@ -122,3 +122,29 @@ export async function registrarWebhook(url, secreto) {
   if (previo) return { ...(await llamar(`${ruta}/${encodeURIComponent(previo.id)}`, { method: 'PUT', body })), actualizado: true }
   return { ...(await llamar(ruta, { method: 'POST', body })), actualizado: false }
 }
+
+// Teléfono para WhatsApp: solo dígitos con lada de país. Un número de 10
+// dígitos se toma como de México (52) y el prefijo móvil viejo 521 se quita,
+// porque WhatsApp ya identifica esas cuentas como 52 + 10 dígitos. null si no
+// parece un teléfono.
+export function telefonoWhatsapp(valor) {
+  let d = String(valor ?? '').replace(/\D/g, '')
+  if (d.length === 10) d = `52${d}`
+  if (d.length === 13 && d.startsWith('521')) d = `52${d.slice(3)}`
+  return d.length >= 11 && d.length <= 15 ? d : null
+}
+
+export async function gruposDeSesion() {
+  const id = await idSesion()
+  return lista(await llamar(`/sessions/${encodeURIComponent(id)}/groups`), 'groups', 'data')
+}
+
+// Crea el grupo en WhatsApp: el cliente ve el grupo y a quién se agregó, así
+// que quien llama ya debe tener la confirmación explícita.
+export async function crearGrupo(nombre, telefonos) {
+  const id = await idSesion()
+  return llamar(`/sessions/${encodeURIComponent(id)}/groups`, {
+    method: 'POST',
+    body: { name: nombre, participants: telefonos.map((t) => `${t}@c.us`) },
+  })
+}

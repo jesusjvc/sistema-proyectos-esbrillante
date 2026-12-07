@@ -12,6 +12,7 @@ import { etiquetasPersonas, miembroActivoPorNombre } from '../lib/nombresPersona
 import Avatar from '../components/Avatar'
 import EditorEnriquecido from '../components/EditorEnriquecido'
 import BuscadorCliente from '../components/BuscadorCliente'
+import SelectorGrupoWhatsapp, { PanelCrearGrupo } from '../components/SelectorGrupoWhatsapp'
 import { Copy, Check, Plus, Trash2, FolderOpen, Loader2, Kanban, GitBranch, CircleAlert, Sparkles } from 'lucide-react'
 
 const COND_DEFAULT = {
@@ -111,6 +112,11 @@ export default function NuevoProyecto() {
   const [propuestaId, setPropuestaId] = useState('')
   const [canalCliente, setCanalCliente] = useState('whatsapp')
   const [nombreGrupo, setNombreGrupo] = useState('')
+  const [grupoElegido, setGrupoElegido] = useState(null)
+  // El grupo nuevo se crea hasta el paso 4, ya con el proyecto guardado.
+  const [crearGrupo, setCrearGrupo] = useState(false)
+  const [grupoCreado, setGrupoCreado] = useState(null)
+  const [omitirGrupo, setOmitirGrupo] = useState(false)
   const [progresoIA, setProgresoIA] = useState(null)
   const [areasProyecto, setAreasProyecto] = useState([])
   const [equipo, setEquipo] = useState({
@@ -287,7 +293,11 @@ export default function NuevoProyecto() {
           descripcion: propuesta ? '' : proyectoData.descripcion.trim(),
           ...(esContinuo ? {} : { contextoTecnico }),
           canalCliente,
-          ...(canalCliente === 'whatsapp' ? { nombreGrupoWhatsapp: nombreGrupo.trim() } : {}),
+          ...(canalCliente === 'whatsapp'
+            ? crearGrupo
+              ? { crearGrupoWhatsapp: true }
+              : { nombreGrupoWhatsapp: nombreGrupo.trim(), ...(grupoElegido?.idWhatsapp ? { idGrupoWhatsapp: grupoElegido.idWhatsapp } : {}) }
+            : {}),
           ...(propuesta ? { propuestaId: propuesta.id } : {}),
         },
         condicionesTecnicas,
@@ -333,6 +343,11 @@ export default function NuevoProyecto() {
   const esContinuo = tipo === 'continuo'
   const clienteListo = clienteId ? !!cliente.nombreComercial.trim() : (cliente.nombreComercial && cliente.contactoPrincipal && cliente.correo)
   const canalListo = canalCliente === 'correo' || !!nombreGrupo.trim()
+  const nombreGrupoSugerido = (() => {
+    const c = cliente.nombreComercial.trim()
+    const n = proyectoData.nombre.trim()
+    return (c && n && c.toLowerCase() !== n.toLowerCase() ? `${c} · ${n}` : c || n).slice(0, 100)
+  })()
   const valido1 = !!proyectoData.nombre.trim() && clienteListo && canalListo
   const valido2 = esContinuo
     ? !!proyectoData.paquete
@@ -452,8 +467,25 @@ export default function NuevoProyecto() {
               </div>
               {canalCliente === 'whatsapp' && (
                 <div className="mt-2.5">
-                  <input value={nombreGrupo} onChange={(e) => setNombreGrupo(e.target.value)} className={inputCls} placeholder="Nombre del grupo de WhatsApp *" maxLength={100} />
-                  <p className="text-xs text-slate-400 mt-1">Tal como aparece en WhatsApp — se reconoce por nombre exacto (sin importar mayúsculas).</p>
+                  {crearGrupo ? (
+                    <div className="space-y-1">
+                      <input value={nombreGrupo} onChange={(e) => setNombreGrupo(e.target.value)} className={inputCls} placeholder="Nombre del grupo nuevo *" maxLength={100} />
+                      <p className="text-xs text-slate-400">Se crea al terminar, con vista previa de participantes antes de mandarlo a WhatsApp.</p>
+                      <button type="button" onClick={() => { setCrearGrupo(false); setNombreGrupo('') }} className="text-xs text-brand-700 hover:underline">Elegir un grupo existente</button>
+                    </div>
+                  ) : (
+                    <SelectorGrupoWhatsapp
+                      valor={grupoElegido}
+                      onElegir={(g) => { setGrupoElegido(g); setNombreGrupo(g?.nombre || '') }}
+                      onCrearNuevo={() => { setGrupoElegido(null); setCrearGrupo(true); setNombreGrupo(nombreGrupoSugerido) }}
+                      fallback={(
+                        <div>
+                          <input value={nombreGrupo} onChange={(e) => { setNombreGrupo(e.target.value); setGrupoElegido(null) }} className={inputCls} placeholder="Nombre del grupo de WhatsApp *" maxLength={100} />
+                          <p className="text-xs text-slate-400 mt-1">Tal como aparece en WhatsApp — se reconoce por nombre exacto (sin importar mayúsculas).</p>
+                        </div>
+                      )}
+                    />
+                  )}
                 </div>
               )}
             </Campo>
@@ -780,6 +812,22 @@ export default function NuevoProyecto() {
                 </p>
               )}
             </div>
+
+            {crearGrupo && canalCliente === 'whatsapp' && !omitirGrupo && (
+              <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-2">
+                <h3 className="text-sm font-semibold text-slate-800">Grupo de WhatsApp</h3>
+                {grupoCreado ? (
+                  <p className="flex items-center gap-1.5 text-sm text-slate-700"><Check size={15} className="text-brand-600" /> Grupo “{grupoCreado.nombre}” creado y vinculado al proyecto.</p>
+                ) : (
+                  <PanelCrearGrupo
+                    slug={proyectoCreado.slug}
+                    nombreInicial={nombreGrupo}
+                    onCreado={setGrupoCreado}
+                    onCancelar={() => setOmitirGrupo(true)}
+                  />
+                )}
+              </div>
+            )}
 
             {progresoIA && (
               <ProgresoPlan

@@ -207,3 +207,6 @@ export async function completarTareaCliente(slug, tareaId, { texto, archivo, dat
 export const getMonitorWhatsapp = () => req('GET', '/api/whatsapp/monitor')
 export const sincronizarWhatsapp = () => req('POST', '/api/whatsapp/sincronizar')
 export const registrarWebhookWhatsapp = () => req('POST', '/api/whatsapp/webhook/registrar')
+export const getGruposDisponiblesWhatsapp = () => req('GET', '/api/whatsapp/grupos-disponibles')
+export const getSugerenciaGrupoWhatsapp = (slug) => req('GET', `/api/whatsapp/crear-grupo/sugerencia?slug=${encodeURIComponent(slug)}`)
+export const crearGrupoWhatsapp = (slug, nombre, participantes) => req('POST', '/api/whatsapp/crear-grupo', { slug, nombre, participantes })

@@ -38,6 +38,7 @@ import PrototiposPanel from '../components/PrototiposPanel'
 import PanelSolicitudes from '../components/PanelSolicitudes'
 import DescripcionProyecto from '../components/DescripcionProyecto'
 import EtiquetasProyecto from '../components/EtiquetasProyecto'
+import SelectorGrupoWhatsapp, { PanelCrearGrupo } from '../components/SelectorGrupoWhatsapp'
 import FechaEntregaProyecto from '../components/FechaEntregaProyecto'
 import ReprogramarFechas from '../components/ReprogramarFechas'
 import PanelPagos from '../components/PanelPagos'
@@ -1113,6 +1114,9 @@ export default function DetalleProyecto() {
             <InfoClaveEditor
               infoClave={proyecto.proyecto?.infoClave || { dominio: null, grupoWhatsapp: null, extras: [] }}
               onGuardar={async (infoClave) => { await actualizarInfoClave(proyecto.slug, infoClave); await refresh() }}
+              slug={proyecto.slug}
+              esAdmin={esAdminRol}
+              onGrupoCreado={refresh}
             />
           </InfoCard>
 
@@ -2029,9 +2033,21 @@ function ValorConEnlace({ valor }) {
 // Información clave del proyecto: dominio, grupo de WhatsApp y extras libres
 // ({etiqueta, valor}) para lo que surja (hosting, redes del cliente...).
 // Todos en el proyecto pueden editar; vive en proyecto.proyecto.infoClave.
-function InfoClaveEditor({ infoClave, onGuardar }) {
+function InfoClaveEditor({ infoClave, onGuardar, slug, esAdmin, onGrupoCreado }) {
   const [editando, setEditando] = useState(false)
   const [form, setForm] = useState(infoClave)
+  // null | 'elegir' | 'crear' — vincular un grupo de la sesión de WhatsApp.
+  const [vinculando, setVinculando] = useState(null)
+
+  function agregarGrupoWhatsapp(g) {
+    setForm((prev) => {
+      const grupos = prev.grupos || []
+      const igual = (x) => (g.idWhatsapp && x.idWhatsapp === g.idWhatsapp) || x.nombre.trim().toLowerCase() === g.nombre.trim().toLowerCase()
+      if (grupos.some(igual)) return { ...prev, grupos: grupos.map((x) => (igual(x) ? { ...x, idWhatsapp: g.idWhatsapp || x.idWhatsapp } : x)) }
+      return { ...prev, grupos: [...grupos, { nombre: g.nombre, etiqueta: g.etiqueta || '', nota: '', canal: 'whatsapp', idWhatsapp: g.idWhatsapp }] }
+    })
+    setVinculando(null)
+  }
 
   function iniciar() {
     setForm({
@@ -2041,9 +2057,11 @@ function InfoClaveEditor({ infoClave, onGuardar }) {
         etiqueta: g.etiqueta || '',
         nota: g.nota || '',
         canal: g.canal || 'whatsapp',
+        ...(g.idWhatsapp ? { idWhatsapp: g.idWhatsapp } : {}),
       })),
       extras: (infoClave.extras || []).map((e) => ({ ...e })),
     })
+    setVinculando(null)
     setEditando(true)
   }
 
@@ -2057,6 +2075,7 @@ function InfoClaveEditor({ infoClave, onGuardar }) {
           etiqueta: g.etiqueta.trim(),
           nota: g.nota.trim(),
           canal: g.canal || 'whatsapp',
+          ...(g.idWhatsapp ? { idWhatsapp: g.idWhatsapp } : {}),
         })),
       extras: (form.extras || []).filter((e) => e.etiqueta.trim() && e.valor.trim()),
     })
@@ -2089,12 +2108,35 @@ function InfoClaveEditor({ infoClave, onGuardar }) {
               </div>
             </div>
           ))}
-          <button
-            onClick={() => setForm({ ...form, grupos: [...(form.grupos || []), { nombre: '', etiqueta: '', nota: '', canal: 'whatsapp' }] })}
-            className="text-xs text-brand-700 dark:text-brand-400 hover:underline"
-          >
-            + Agregar grupo
-          </button>
+          {vinculando === 'elegir' && (
+            <SelectorGrupoWhatsapp
+              slug={slug}
+              valor={null}
+              onElegir={(g) => g && agregarGrupoWhatsapp(g)}
+              onCrearNuevo={() => setVinculando('crear')}
+              fallback={<p className="text-xs text-slate-400 dark:text-ink-400">La lista de grupos de WhatsApp no está disponible — agrega el grupo por nombre.</p>}
+            />
+          )}
+          {vinculando === 'crear' && (
+            <PanelCrearGrupo
+              slug={slug}
+              onCreado={(r) => { agregarGrupoWhatsapp({ nombre: r.nombre, idWhatsapp: r.idWhatsapp, etiqueta: 'Cliente' }); onGrupoCreado?.() }}
+              onCancelar={() => setVinculando(null)}
+            />
+          )}
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => setForm({ ...form, grupos: [...(form.grupos || []), { nombre: '', etiqueta: '', nota: '', canal: 'whatsapp' }] })}
+              className="text-xs text-brand-700 dark:text-brand-400 hover:underline"
+            >
+              + Agregar grupo
+            </button>
+            {slug && esAdmin && !vinculando && (
+              <button onClick={() => setVinculando('elegir')} className="text-xs text-brand-700 dark:text-brand-400 hover:underline">
+                + Elegir de WhatsApp
+              </button>
+            )}
+          </div>
         </div>
       </div>
         {(form.extras || []).map((extra, i) => (

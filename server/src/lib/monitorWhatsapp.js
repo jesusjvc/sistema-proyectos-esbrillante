@@ -109,7 +109,7 @@ export async function procesarEventoWebhook(payload) {
     idExterno: claveMensaje(d.id),
     telefono: d.senderPhone || telefonoDeJid(d.author) || d.contact?.number || null,
     saliente,
-  }], { telefonoSesion: await telefonoSesion() })
+  }], { telefonoSesion: await telefonoSesion(), idGrupo: chatId })
   if (resultado.sinDestino) return { evento, ignorado: true }
   return { evento, guardados: resultado.guardados, duplicados: resultado.duplicados }
 }
@@ -123,19 +123,21 @@ export async function reconciliarWhatsApp() {
   if (estado?.estado === 'desconectado') return { saltado: 'Sesión de WhatsApp desconectada' }
 
   const proyectos = await proyectosActivos()
-  const nombres = [...new Map(
-    proyectos.flatMap((p) => gruposDe(p).filter((g) => g.canal === 'whatsapp').map((g) => [grupoNormalizado(g.nombre), g.nombre])),
+  // Con el id de WhatsApp guardado se ubica el chat aunque lo hayan
+  // renombrado en WhatsApp; sin él, por nombre como siempre.
+  const grupos = [...new Map(
+    proyectos.flatMap((p) => gruposDe(p).filter((g) => g.canal === 'whatsapp').map((g) => [g.idWhatsapp || grupoNormalizado(g.nombre), g])),
   ).values()]
-  if (!nombres.length) return { sincronizados: 0, grupos: 0 }
+  if (!grupos.length) return { sincronizados: 0, grupos: 0 }
 
   guardarCacheChats(await listarChats())
   const tel = estado?.telefono || null
   const piso = new Date(Date.now() - DIAS_RETENCION * 24 * 3600_000)
   let guardados = 0
   const detalles = []
-  for (const nombre of nombres) {
+  for (const { nombre, idWhatsapp } of grupos) {
     try {
-      const chatId = cacheChats.porNombre.get(grupoNormalizado(nombre))
+      const chatId = idWhatsapp || cacheChats.porNombre.get(grupoNormalizado(nombre))
       if (!chatId) {
         detalles.push(`"${nombre}": no aparece en la sesión`)
         continue
@@ -170,7 +172,7 @@ export async function reconciliarWhatsApp() {
           }
         })
       if (!mensajes.length) continue
-      const r = await ingerirMensajes(nombre, mensajes, { proyectos, telefonoSesion: tel })
+      const r = await ingerirMensajes(nombre, mensajes, { proyectos, telefonoSesion: tel, idGrupo: chatId })
       guardados += r.guardados || 0
       if (r.guardados) detalles.push(`"${nombre}": ${r.guardados} nuevo(s)`)
     } catch (err) {
@@ -178,7 +180,7 @@ export async function reconciliarWhatsApp() {
       detalles.push(`"${nombre}": error (${err.message.slice(0, 80)})`)
     }
   }
-  return { sincronizados: guardados, grupos: nombres.length, detalles: detalles.join(' · ') }
+  return { sincronizados: guardados, grupos: grupos.length, detalles: detalles.join(' · ') }
 }
 
 // ── Vigilancia de la sesión

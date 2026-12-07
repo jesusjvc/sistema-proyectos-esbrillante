@@ -132,16 +132,22 @@ router.post('/',requireAuthOrApiKey, async (req, res) => {
       if (!CANALES_CLIENTE.includes(proyecto.canalCliente)) {
         return res.status(400).json({ error: `canalCliente inválido — valores permitidos: ${CANALES_CLIENTE.join(', ')}` })
       }
-      if (proyecto.canalCliente === 'whatsapp') {
+      // crearGrupoWhatsapp: el grupo se crea (con vista previa) ya que exista
+      // el proyecto, así que aquí todavía no hay nombre que vincular.
+      const crearDespues = proyecto.crearGrupoWhatsapp === true
+      if (proyecto.canalCliente === 'whatsapp' && !crearDespues) {
         const grupo = typeof proyecto.nombreGrupoWhatsapp === 'string' ? proyecto.nombreGrupoWhatsapp.trim().slice(0, 100) : ''
         if (!grupo) return res.status(400).json({ error: 'Falta el nombre del grupo de WhatsApp' })
+        const idGrupo = typeof proyecto.idGrupoWhatsapp === 'string' && /^[\w.-]+@g\.us$/.test(proyecto.idGrupoWhatsapp.trim()) ? proyecto.idGrupoWhatsapp.trim() : null
         const infoClave = proyecto.infoClave && typeof proyecto.infoClave === 'object' && !Array.isArray(proyecto.infoClave) ? proyecto.infoClave : {}
         const otros = (Array.isArray(infoClave.grupos) ? infoClave.grupos : [])
           .filter((g) => g && typeof g.nombre === 'string' && g.nombre.trim().toLowerCase() !== grupo.toLowerCase())
-        proyecto.infoClave = { ...infoClave, grupos: [{ nombre: grupo, etiqueta: '', nota: '' }, ...otros] }
+        proyecto.infoClave = { ...infoClave, grupos: [{ nombre: grupo, etiqueta: '', nota: '', ...(idGrupo ? { idWhatsapp: idGrupo } : {}) }, ...otros] }
       }
     }
     delete proyecto.nombreGrupoWhatsapp
+    delete proyecto.idGrupoWhatsapp
+    delete proyecto.crearGrupoWhatsapp
     if (proyecto.propuestaId !== undefined && proyecto.propuestaId !== null && proyecto.propuestaId !== '') {
       if (typeof proyecto.propuestaId !== 'string' || !/^\d{1,12}$/.test(proyecto.propuestaId.trim())) {
         return res.status(400).json({ error: 'propuestaId inválido' })
@@ -542,45 +548,60 @@ router.put('/:slug/info-clave', requireAuth, async (req, res) => {
   }
 
   try {
-    const p = await prisma.proyecto.findFirst({ where: { OR: [{ slug: req.params.slug }, { id: req.params.slug }] } })
-    if (!p) return res.status(404).json({ error: 'Proyecto no encontrado' })
+    const encontrado = await prisma.proyecto.findFirst({ where: { OR: [{ slug: req.params.slug }, { id: req.params.slug }] }, select: { id: true } })
+    if (!encontrado) return res.status(404).json({ error: 'Proyecto no encontrado' })
 
-    const infoClave = { ...(p.proyecto?.infoClave || {}) }
-    if (dominio !== undefined) infoClave.dominio = (dominio || '').trim().slice(0, 200) || null
-    if (grupoWhatsapp !== undefined) infoClave.grupoWhatsapp = (grupoWhatsapp || '').trim().slice(0, 200) || null
-    if (grupos !== undefined) {
-      // La última actividad de cada grupo la escribe la sincronización, no el
-      // panel: se conserva la del grupo con el mismo nombre al reescribir.
-      const actividadPrevia = new Map((p.proyecto?.infoClave?.grupos || [])
-        .filter((g) => g?.nombre)
-        .map((g) => {
-          const { nombre, etiqueta, nota, canal, ...actividad } = g
-          return [nombre.trim().toLowerCase(), actividad]
-        }))
-      infoClave.grupos = grupos
-        .map((g) => ({
-          ...(actividadPrevia.get(g.nombre.trim().toLowerCase()) || {}),
-          nombre: g.nombre.trim().slice(0, 200),
-          etiqueta: (g.etiqueta || '').trim().slice(0, 80),
-          nota: (g.nota || '').trim().slice(0, 500),
-          canal: g.canal === 'google-chat' ? 'google-chat' : 'whatsapp',
-        }))
-        .filter((g) => g.nombre)
-        .slice(0, 10)
-      // El string legado se alinea con el primer grupo para no dejar dos
-      // fuentes de verdad.
-      infoClave.grupoWhatsapp = infoClave.grupos[0]?.nombre || null
-    }
-    if (extras !== undefined) {
-      infoClave.extras = extras
-        .map((e) => ({ etiqueta: e.etiqueta.trim().slice(0, 80), valor: e.valor.trim().slice(0, 500) }))
-        .filter((e) => e.etiqueta && e.valor)
-        .slice(0, 20)
-    }
-
-    const proyectoJson = { ...p.proyecto, infoClave }
-    await prisma.proyecto.update({ where: { id: p.id }, data: { proyecto: proyectoJson } })
-    emitirCambio(p.id)
+    // Fila bloqueada y releída: la ingesta de WhatsApp escribe la actividad de
+    // los grupos en este mismo Json en cualquier momento.
+    const infoClave = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT 1 FROM "proyectos" WHERE id = ${encontrado.id} FOR UPDATE`
+      const p = await tx.proyecto.findUnique({ where: { id: encontrado.id } })
+      const infoClave = { ...(p.proyecto?.infoClave || {}) }
+      if (dominio !== undefined) infoClave.dominio = (dominio || '').trim().slice(0, 200) || null
+      if (grupoWhatsapp !== undefined) infoClave.grupoWhatsapp = (grupoWhatsapp || '').trim().slice(0, 200) || null
+      if (grupos !== undefined) {
+        // La última actividad de cada grupo la escribe la sincronización, no el
+        // panel: se conserva la del grupo con el mismo nombre al reescribir.
+        // El id de WhatsApp también se conserva salvo que llegue otro (o null).
+        const actividadPrevia = new Map((p.proyecto?.infoClave?.grupos || [])
+          .filter((g) => g?.nombre)
+          .map((g) => {
+            const { nombre, etiqueta, nota, canal, ...actividad } = g
+            return [nombre.trim().toLowerCase(), actividad]
+          }))
+        infoClave.grupos = grupos
+          .map((g) => {
+            const entrada = {
+              ...(actividadPrevia.get(g.nombre.trim().toLowerCase()) || {}),
+              nombre: g.nombre.trim().slice(0, 200),
+              etiqueta: (g.etiqueta || '').trim().slice(0, 80),
+              nota: (g.nota || '').trim().slice(0, 500),
+              canal: g.canal === 'google-chat' ? 'google-chat' : 'whatsapp',
+            }
+            if (g.idWhatsapp !== undefined) {
+              const id = typeof g.idWhatsapp === 'string' && /^[\w.-]+@g\.us$/.test(g.idWhatsapp.trim()) ? g.idWhatsapp.trim() : null
+              if (id) entrada.idWhatsapp = id
+              else delete entrada.idWhatsapp
+            }
+            if (entrada.canal !== 'whatsapp') delete entrada.idWhatsapp
+            return entrada
+          })
+          .filter((g) => g.nombre)
+          .slice(0, 10)
+        // El string legado se alinea con el primer grupo para no dejar dos
+        // fuentes de verdad.
+        infoClave.grupoWhatsapp = infoClave.grupos[0]?.nombre || null
+      }
+      if (extras !== undefined) {
+        infoClave.extras = extras
+          .map((e) => ({ etiqueta: e.etiqueta.trim().slice(0, 80), valor: e.valor.trim().slice(0, 500) }))
+          .filter((e) => e.etiqueta && e.valor)
+          .slice(0, 20)
+      }
+      await tx.proyecto.update({ where: { id: p.id }, data: { proyecto: { ...p.proyecto, infoClave } } })
+      return infoClave
+    })
+    emitirCambio(encontrado.id)
     res.json({ ok: true, infoClave })
   } catch (err) {
     console.error(err)
