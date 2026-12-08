@@ -2,7 +2,7 @@
 // puente local (POST /api/integraciones/whatsapp/mensajes), el webhook de
 // OpenWA y la reconciliación periódica. Los grupos rastreados viven en Info
 // clave de cada proyecto: infoClave.grupos[] con { nombre, etiqueta, nota,
-// canal } (+ la última actividad que escribe esta ingesta); un proyecto puede
+// canal, idWhatsapp? } (+ la última actividad que escribe esta ingesta); un proyecto puede
 // tener varios. infoClave.grupoWhatsapp (string único) es la forma legada y
 // sigue leyéndose.
 
@@ -26,10 +26,18 @@ export function gruposDe(proyecto) {
       etiqueta: (g.etiqueta || '').trim(),
       nota: (g.nota || '').trim(),
       canal: g.canal === 'google-chat' ? 'google-chat' : 'whatsapp',
+      idWhatsapp: typeof g.idWhatsapp === 'string' && g.idWhatsapp ? g.idWhatsapp : null,
     }))
   if (propios.length) return propios
   const legado = typeof ic.grupoWhatsapp === 'string' ? ic.grupoWhatsapp.trim() : ''
-  return legado ? [{ nombre: legado, etiqueta: '', nota: '', canal: 'whatsapp' }] : []
+  return legado ? [{ nombre: legado, etiqueta: '', nota: '', canal: 'whatsapp', idWhatsapp: null }] : []
+}
+
+// Con id de WhatsApp en ambos lados manda el id (el grupo pudo renombrarse en
+// WhatsApp, o dos grupos pueden llamarse igual); si falta en alguno, el nombre.
+export function grupoCoincide(grupo, nombreGrupo, idGrupo = null) {
+  if (grupo.idWhatsapp && idGrupo) return grupo.idWhatsapp === idGrupo
+  return grupoNormalizado(grupo.nombre) === grupoNormalizado(nombreGrupo)
 }
 
 // Entrada cruda de infoClave.grupos[] (con la actividad guardada) de un grupo.
@@ -146,14 +154,16 @@ async function escribirActividad(tx, fresco, nombreRegistrado, clasificados) {
   await tx.proyecto.update({ where: { id: proyectoId }, data: { proyecto: { ...fresco.proyecto, infoClave } } })
 }
 
-// mensajes: [{ autor, texto, fecha, idExterno?, telefono?, saliente? }].
+// mensajes: [{ autor, texto, fecha, idExterno?, telefono?, saliente? }];
+// idGrupo (chat id @g.us), cuando quien llama lo conoce, permite ubicar el
+// grupo aunque se haya renombrado en WhatsApp.
 // Devuelve { guardados, descartados, duplicados, proyectos, purgados } o, si
 // ningún proyecto activo rastrea el grupo, { sinDestino: true }.
-export async function ingerirMensajes(nombreGrupo, mensajes, { proyectos, telefonoSesion = null } = {}) {
+export async function ingerirMensajes(nombreGrupo, mensajes, { proyectos, telefonoSesion = null, idGrupo = null } = {}) {
   const lista = proyectos || (await proyectosActivos())
   const destinos = lista.flatMap((p) =>
     gruposDe(p)
-      .filter((g) => g.canal === 'whatsapp' && grupoNormalizado(g.nombre) === grupoNormalizado(nombreGrupo))
+      .filter((g) => g.canal === 'whatsapp' && grupoCoincide(g, nombreGrupo, idGrupo))
       .map((g) => ({ proyecto: p, nombreRegistrado: g.nombre })),
   )
   if (!destinos.length) return { sinDestino: true }

@@ -41,6 +41,8 @@ import { crmConfigurado } from '../lib/perfexClient.js'
 import { resolverClienteTicket } from '../lib/resolverCliente.js'
 import { gruposDe } from './integracionesWhatsApp.js'
 import { actividadDeGrupo, datosMonitor } from '../lib/monitorWhatsapp.js'
+import { crearGrupoParaProyecto, gruposDisponibles, sugerenciaGrupo } from './whatsapp.js'
+import { openwaConfigurado } from '../lib/openwa.js'
 
 const router = Router()
 
@@ -1258,11 +1260,14 @@ function buildServer(usuario, baseProto) {
         nombre: z.string().describe('Nombre exacto del grupo en WhatsApp'),
         etiqueta: z.string().optional().describe('Etiqueta corta del enfoque (ej. "Diseños") — solo aplica al vincular'),
         nota: z.string().optional().describe('Nota del enfoque de ese grupo — solo aplica al vincular'),
+        idWhatsapp: z.string().optional().describe('Id del grupo en WhatsApp (termina en @g.us, ver listar_grupos_disponibles_whatsapp) — opcional al vincular; con él la sincronización reconoce el grupo aunque lo renombren'),
       },
     },
-    async ({ slug, accion, nombre, etiqueta, nota }) => {
+    async ({ slug, accion, nombre, etiqueta, nota, idWhatsapp }) => {
       const nombreLimpio = String(nombre || '').trim()
       if (!nombreLimpio) return fail('Falta el nombre exacto del grupo.')
+      const idLimpio = String(idWhatsapp || '').trim()
+      if (idLimpio && !/^[\w.-]+@g\.us$/.test(idLimpio)) return fail('idWhatsapp debe ser el id del grupo, terminado en @g.us.')
 
       const p = await getProyecto(slug)
       if (!p) return fail(`No se encontró un proyecto con slug "${slug}".`)
@@ -1280,6 +1285,7 @@ function buildServer(usuario, baseProto) {
           etiqueta: String(etiqueta ?? previo?.etiqueta ?? '').trim().slice(0, 80),
           nota: String(nota ?? previo?.nota ?? '').trim().slice(0, 500),
           canal: previo?.canal === 'google-chat' ? 'google-chat' : 'whatsapp',
+          ...(idLimpio ? { idWhatsapp: idLimpio } : {}),
         }
         nuevos = idx >= 0 ? actuales.map((g, i) => (i === idx ? entrada : g)) : [...actuales, entrada]
         detalle = idx >= 0 ? `grupo "${nombreLimpio}" actualizado` : `grupo "${nombreLimpio}" vinculado`
@@ -1309,6 +1315,72 @@ function buildServer(usuario, baseProto) {
       emitirCambio(p.id)
 
       return ok(`Proyecto "${slug}": ${detalle}.`)
+    },
+  )
+
+  server.registerTool(
+    'listar_grupos_disponibles_whatsapp',
+    {
+      title: 'Listar los grupos de la sesión de WhatsApp',
+      description: 'Solo admin. Consulta en vivo a OpenWA los grupos de WhatsApp de la sesión conectada: [{ id, nombre, participantes, vinculadoA: { slug, nombre } | null }] ordenados por nombre. vinculadoA indica el proyecto de Foco que ya rastrea ese grupo (por id de WhatsApp o por nombre). Úsala antes de vincular_grupo_whatsapp para elegir un grupo existente (pasa su id como idWhatsapp) o antes de crear_grupo_whatsapp para no duplicar.',
+      inputSchema: {
+        buscar: z.string().optional().describe('Texto para filtrar por nombre del grupo (sin distinguir mayúsculas ni acentos)'),
+      },
+    },
+    async ({ buscar }) => {
+      if (usuario.rol !== 'ADMIN') return fail('Solo un admin puede consultar los grupos de WhatsApp.')
+      if (!openwaConfigurado()) return fail('OpenWA no está configurado en Foco (faltan OPENWA_URL / OPENWA_API_KEY).')
+      let grupos
+      try {
+        grupos = await gruposDisponibles()
+      } catch (err) {
+        return fail(`OpenWA no respondió: ${err.message}`)
+      }
+      const plano = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+      if (buscar?.trim()) grupos = grupos.filter((g) => plano(g.nombre).includes(plano(buscar.trim())))
+      return ok(JSON.stringify({ total: grupos.length, grupos }, null, 2))
+    },
+  )
+
+  server.registerTool(
+    'crear_grupo_whatsapp',
+    {
+      title: 'Crear un grupo de WhatsApp para el proyecto',
+      description: 'Solo admin. Crea un grupo de WhatsApp nuevo desde la sesión de OpenWA y lo vincula al proyecto (infoClave.grupos con etiqueta "Cliente" y su id de WhatsApp), registrándolo en el Historial. El cliente ve el grupo y a los participantes en cuanto se crea, por eso SIEMPRE regresa primero una vista previa (nombre y participantes propuestos, quién no tiene WhatsApp) sin crear nada; solo crea el grupo cuando se llama con confirmar: true. Sin participantes usa la sugerencia: contacto del cliente, participantes del cliente con WhatsApp y Melisa y Mario del equipo.',
+      inputSchema: {
+        slug: z.string().describe('Slug o ID del proyecto'),
+        nombre: z.string().optional().describe('Nombre del grupo (máx. 100 caracteres); por defecto "<cliente> · <proyecto>"'),
+        participantes: z.array(z.string()).optional().describe('Teléfonos de WhatsApp a agregar (10 dígitos o con lada de país, ej. 5215512345678); omítelo para usar los sugeridos que sí tienen teléfono'),
+        confirmar: z.boolean().optional().describe('true = crear el grupo de verdad (después de revisar la vista previa con el usuario); omitido o false = solo vista previa'),
+      },
+    },
+    async ({ slug, nombre, participantes, confirmar }) => {
+      if (usuario.rol !== 'ADMIN') return fail('Solo un admin puede crear grupos de WhatsApp.')
+      const p = await prisma.proyecto.findFirst({ where: { OR: [{ slug }, { id: slug }] }, include: { clienteRef: true } })
+      if (!p) return fail(`No se encontró un proyecto con slug "${slug}".`)
+      const sugerencia = await sugerenciaGrupo(p)
+      const nombreFinal = String(nombre || '').trim() || sugerencia.nombre
+      const telefonos = participantes?.length
+        ? participantes
+        : sugerencia.participantes.filter((x) => x.seleccionado).map((x) => x.telefono)
+
+      if (!confirmar) {
+        return ok(JSON.stringify({
+          vistaPrevia: true,
+          aviso: 'No se creó nada. El cliente verá el grupo en cuanto se cree: confirma con el usuario y vuelve a llamar con confirmar: true.',
+          slug: p.slug,
+          nombre: nombreFinal,
+          participantes: participantes?.length ? participantes.map((t) => ({ telefono: t })) : sugerencia.participantes,
+          sinWhatsapp: participantes?.length ? [] : sugerencia.participantes.filter((x) => !x.telefono).map((x) => x.nombre),
+          openwaConfigurado: openwaConfigurado(),
+        }, null, 2))
+      }
+      try {
+        const r = await crearGrupoParaProyecto({ slug: p.slug, nombre: nombreFinal, participantes: telefonos, usuario: usuario.nombre })
+        return ok(`Grupo "${r.nombre}" creado en WhatsApp con ${r.participantes.length} participante(s) y vinculado al proyecto "${r.slug}"${r.idWhatsapp ? ` (id ${r.idWhatsapp})` : ''}.`)
+      } catch (err) {
+        return fail(err.message)
+      }
     },
   )
 
