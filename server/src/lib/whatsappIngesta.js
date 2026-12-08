@@ -100,7 +100,7 @@ export function clasificarAutor({ autor, telefono, saliente }, proyecto, nombres
   return tel && !esEquipo ? 'cliente' : 'desconocido'
 }
 
-async function equipoDeFoco() {
+export async function equipoDeFoco() {
   const usuarios = await prisma.user.findMany({ where: { activo: true }, select: { nombre: true, whatsapp: true } })
   return { nombres: usuarios.map((u) => u.nombre), telefonos: usuarios.map((u) => u.whatsapp).filter(Boolean) }
 }

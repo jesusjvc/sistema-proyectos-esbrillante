@@ -109,6 +109,7 @@ model Proyecto {
   notas            NotaProyecto[]
   mensajesWhatsapp MensajeWhatsApp[]
   prototipos       Prototipo[]
+  sugerenciasIA    SugerenciaIA[]
 
   creadoEn DateTime @default(now())
 
@@ -131,6 +132,32 @@ model NotaProyecto {
 
   @@index([proyectoId, creadoEn])
   @@map("notas_proyecto")
+}
+
+// Sugerencias del coordinador IA (server/src/lib/coordinadorIA.js) para que
+// el proyecto no quede desactualizado frente a lo que pasa en el grupo del
+// cliente. Nada se aplica solo: una persona la aplica o la descarta con un
+// clic, y la fila queda como constancia de lo que se decidió.
+model SugerenciaIA {
+  id          String    @id @default(cuid())
+  proyectoId  String
+  proyecto    Proyecto  @relation(fields: [proyectoId], references: [id], onDelete: Cascade)
+  // 'confirmar_completada' | 'crear_tarea_cliente' | 'crear_tarea_equipo' | 'mensaje_grupo'
+  tipo        String
+  tareaId     String?
+  titulo      String
+  detalle     String    @default("")
+  motivo      String    @default("")
+  texto       String?
+  grupo       String?
+  // 'pendiente' | 'aplicada' | 'descartada'
+  estado      String    @default("pendiente")
+  creadoEn    DateTime  @default(now())
+  resueltoEn  DateTime?
+  resueltoPor String?
+
+  @@index([proyectoId, estado])
+  @@map("sugerencias_ia")
 }
 
 // Mensajes de WhatsApp de los grupos de proyecto, reenviados por el puente

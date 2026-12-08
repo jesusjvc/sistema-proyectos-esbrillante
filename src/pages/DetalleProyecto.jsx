@@ -44,6 +44,7 @@ import ReprogramarFechas from '../components/ReprogramarFechas'
 import PanelPagos from '../components/PanelPagos'
 import PanelAlcance from '../components/PanelAlcance'
 import PanelPlanIA, { estadoBorradorPlan } from '../components/PanelPlanIA'
+import SugerenciasFoco from '../components/SugerenciasFoco'
 import HiloComentarios from '../components/HiloComentarios'
 import SelectorResponsableRapido from '../components/SelectorResponsableRapido'
 import IconGoogleDrive from '../components/IconGoogleDrive'
@@ -104,10 +105,14 @@ export default function DetalleProyecto() {
     getNotas(proyecto.slug).then((ns) => setNotas([...ns].reverse())).catch(() => {})
   }, [proyecto?.id])
 
-  async function handleEnviarNota(texto, mencionados) {
-    await agregarNota(proyecto.slug, { texto, mencionados })
+  async function recargarNotas() {
     const ns = await getNotas(proyecto.slug)
     setNotas([...ns].reverse())
+  }
+
+  async function handleEnviarNota(texto, mencionados) {
+    await agregarNota(proyecto.slug, { texto, mencionados })
+    await recargarNotas()
   }
 
   const miembrosPorId = Object.fromEntries(miembros.map((m) => [m.id, m.nombre]))
@@ -754,6 +759,13 @@ export default function DetalleProyecto() {
               </div>
             </div>
           </div>
+
+          <SugerenciasFoco
+            proyecto={proyecto}
+            puedeResolver={esAdminRol || usuarioCoordinaProyecto(proyecto.equipo, user?.id)}
+            onCambio={refresh}
+            onNotasCambio={() => recargarNotas().catch(() => {})}
+          />
 
           <div>
             <h3 className="text-sm font-semibold text-slate-500 dark:text-ink-300 uppercase tracking-wide mb-3">Notas del equipo <span className="font-normal normal-case text-slate-400 dark:text-ink-400">(interno — el cliente no las ve)</span></h3>
