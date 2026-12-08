@@ -17,6 +17,8 @@ import { calcularReprogramacion, aplicarReprogramacion } from '../lib/fechasPlan
 import tareasRouter from './tareas.js'
 import solicitudesRouter from './solicitudes.js'
 import notasRouter from './notas.js'
+import sugerenciasRouter from './sugerencias.js'
+import { iniciarStatusIA } from '../lib/coordinadorIA.js'
 
 const router = Router()
 
@@ -30,6 +32,7 @@ function areasValidas(areas) {
 router.use('/:slug/tareas', tareasRouter)
 router.use('/:slug/solicitudes', solicitudesRouter)
 router.use('/:slug/notas', notasRouter)
+router.use('/:slug/sugerencias', sugerenciasRouter)
 
 const INCLUDE = {
   tareas: { include: { comentarios: { orderBy: { creadoEn: 'asc' } } } },
@@ -773,6 +776,25 @@ router.post('/:slug/plan/borrador', requireAdmin, async (req, res) => {
     if (err.status) return res.status(err.status).json({ error: err.message })
     console.error(err)
     res.status(500).json({ error: 'Error generando el borrador del plan' })
+  }
+})
+
+// POST /api/proyectos/:slug/status-ia — la IA lee el grupo de WhatsApp, las
+// tareas y las notas, deja un resumen como nota de status y propone
+// sugerencias. En segundo plano (202): el avance llega en proyecto.statusIA.
+router.post('/:slug/status-ia', requireAuth, async (req, res) => {
+  try {
+    const p = await prisma.proyecto.findFirst({ where: { OR: [{ slug: req.params.slug }, { id: req.params.slug }] } })
+    if (!p) return res.status(404).json({ error: 'Proyecto no encontrado' })
+    if (req.user.rol !== 'ADMIN' && !usuarioCoordinaProyecto(p.equipo, req.user.id)) {
+      return res.status(403).json({ error: 'Solo un admin o quien coordina el proyecto puede actualizar el status con IA' })
+    }
+    await iniciarStatusIA(p, req.user.nombre)
+    res.status(202).json({ ok: true, estado: 'generando' })
+  } catch (err) {
+    if (err.status) return res.status(err.status).json({ error: err.message })
+    console.error(err)
+    res.status(500).json({ error: 'Error actualizando el status con IA' })
   }
 })
 

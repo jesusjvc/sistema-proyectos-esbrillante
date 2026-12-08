@@ -12,6 +12,7 @@ import { vincularFactura, marcarPagadoDesdeInicio } from '../lib/pagosPerfex.js'
 import { importarAlcance, cambiarEstadoConcepto } from '../lib/alcancePerfex.js'
 import { iaConfigurada } from '../lib/ia.js'
 import { iniciarGeneracionPlan, aplicarBorradorPlan, iniciarAjustePlan, borradorPlanVigente } from '../lib/planIA.js'
+import { iniciarStatusIA, listarSugerencias, aplicarSugerencia, descartarSugerencia } from '../lib/coordinadorIA.js'
 import { calcularReprogramacion, aplicarReprogramacion } from '../lib/fechasPlan.js'
 import { calcularAvance, getFaseActual, contarPendientesCliente, tieneRespuestaNueva } from '../lib/avance.js'
 import { calcularSalud, DIAS_INACTIVIDAD } from '../lib/salud.js'
@@ -740,6 +741,102 @@ function buildServer(usuario, baseProto) {
       try {
         const { creadas } = await aplicarBorradorPlan(p, { excluirRefs: excluirRefs || [] }, usuario.nombre)
         return ok(`Plan aplicado: ${creadas} tarea${creadas === 1 ? '' : 's'} creada${creadas === 1 ? '' : 's'}.`)
+      } catch (err) {
+        if (err.status) return fail(err.message)
+        throw err
+      }
+    },
+  )
+
+  server.registerTool(
+    'actualizar_status_ia',
+    {
+      title: 'Actualizar con IA el status del proyecto',
+      description: 'La IA interna lee los mensajes recientes del grupo de WhatsApp del proyecto, sus tareas y notas de status, deja un resumen como nota de status (autor "Foco (IA)") y propone sugerencias de un clic: confirmar una tarea que el chat da por terminada, crear una tarea del cliente o del equipo, o un mensaje de seguimiento para el grupo. Nada se aplica solo: revisa las sugerencias con ver_sugerencias y resuélvelas con aplicar_sugerencia o descartar_sugerencia. Solo admin.',
+      inputSchema: {
+        slug: z.string().describe('Slug o ID del proyecto'),
+      },
+    },
+    async ({ slug }) => {
+      if (usuario.rol !== 'ADMIN') return fail('Solo un admin puede actualizar el status con IA.')
+      const p = await getProyecto(slug)
+      if (!p) return fail(`No se encontró un proyecto con slug "${slug}".`)
+      if (!iaConfigurada()) return fail('La IA no está configurada en el servidor.')
+      try {
+        const { terminado } = await iniciarStatusIA(p, usuario.nombre)
+        const resultado = await esperarConLimite(terminado, ESPERA_PLAN_MS)
+        if (!resultado) return ok('La IA sigue trabajando en segundo plano. Revisa en unos minutos con ver_sugerencias.')
+        if (!resultado.ok) return fail(`No se pudo actualizar el status: ${resultado.mensaje}`)
+        return ok(JSON.stringify(await listarSugerencias(p), null, 2))
+      } catch (err) {
+        if (err.status) return fail(err.message)
+        throw err
+      }
+    },
+  )
+
+  server.registerTool(
+    'ver_sugerencias',
+    {
+      title: 'Ver sugerencias de Foco',
+      description: 'Lista las sugerencias del coordinador IA de un proyecto: "pendientes" (por aplicar o descartar) y las últimas "resueltas". Cada una trae id, tipo (confirmar_completada | crear_tarea_cliente | crear_tarea_equipo | mensaje_grupo), titulo, detalle, motivo, texto (borrador del mensaje al grupo) y la tarea relacionada con sus responsables. Solo admin.',
+      inputSchema: {
+        slug: z.string().describe('Slug o ID del proyecto'),
+      },
+    },
+    async ({ slug }) => {
+      if (usuario.rol !== 'ADMIN') return fail('Solo un admin puede ver las sugerencias de Foco.')
+      const p = await getProyecto(slug)
+      if (!p) return fail(`No se encontró un proyecto con slug "${slug}".`)
+      return ok(JSON.stringify(await listarSugerencias(p), null, 2))
+    },
+  )
+
+  server.registerTool(
+    'aplicar_sugerencia',
+    {
+      title: 'Aplicar una sugerencia de Foco',
+      description: 'Aplica una sugerencia pendiente (ver_sugerencias). confirmar_completada exige accion: "preguntar" (notifica en Foco al responsable preguntando si ya terminó la tarea; la tarea sigue abierta) o "completar" (la marca completada como desde el tablero). crear_tarea_cliente / crear_tarea_equipo crean la tarea; titulo y detalle opcionales la editan antes de crearla. mensaje_grupo envía el mensaje al grupo de WhatsApp del proyecto; texto opcional reemplaza el borrador. Si el envío falla, la sugerencia sigue pendiente. Solo admin.',
+      inputSchema: {
+        slug: z.string().describe('Slug o ID del proyecto'),
+        id: z.string().describe('ID de la sugerencia (de ver_sugerencias)'),
+        accion: z.enum(['preguntar', 'completar']).optional().describe('Solo para confirmar_completada: "preguntar" al responsable o "completar" la tarea'),
+        titulo: z.string().max(160).optional().describe('Solo para crear tareas: título final de la tarea, si se quiere cambiar el sugerido'),
+        detalle: z.string().max(2000).optional().describe('Solo para crear tareas: descripción o instrucciones para el cliente, si se quieren cambiar'),
+        texto: z.string().max(1500).optional().describe('Solo para mensaje_grupo: texto final del mensaje, si se quiere cambiar el borrador'),
+      },
+    },
+    async ({ slug, id, accion, titulo, detalle, texto }) => {
+      if (usuario.rol !== 'ADMIN') return fail('Solo un admin puede aplicar sugerencias de Foco.')
+      const p = await getProyecto(slug)
+      if (!p) return fail(`No se encontró un proyecto con slug "${slug}".`)
+      try {
+        const resultado = await aplicarSugerencia(p, id, { accion, titulo, detalle, texto }, usuario)
+        return ok(resultado.detalle)
+      } catch (err) {
+        if (err.status) return fail(err.message)
+        throw err
+      }
+    },
+  )
+
+  server.registerTool(
+    'descartar_sugerencia',
+    {
+      title: 'Descartar una sugerencia de Foco',
+      description: 'Descarta una sugerencia pendiente del coordinador IA (ver_sugerencias) sin hacer nada más; queda registrada como descartada. Solo admin.',
+      inputSchema: {
+        slug: z.string().describe('Slug o ID del proyecto'),
+        id: z.string().describe('ID de la sugerencia (de ver_sugerencias)'),
+      },
+    },
+    async ({ slug, id }) => {
+      if (usuario.rol !== 'ADMIN') return fail('Solo un admin puede descartar sugerencias de Foco.')
+      const p = await getProyecto(slug)
+      if (!p) return fail(`No se encontró un proyecto con slug "${slug}".`)
+      try {
+        await descartarSugerencia(p, id, usuario)
+        return ok('Sugerencia descartada.')
       } catch (err) {
         if (err.status) return fail(err.message)
         throw err

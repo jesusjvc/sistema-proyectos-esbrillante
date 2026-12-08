@@ -30,6 +30,8 @@ import { sincronizarGoogleChat } from './lib/chatSync.js'
 import { sincronizarPagosPerfex } from './lib/pagosPerfex.js'
 import { openwaConfigurado } from './lib/openwa.js'
 import { reconciliarWhatsApp, revisarSesionWhatsapp } from './lib/monitorWhatsapp.js'
+import { iaConfigurada } from './lib/ia.js'
+import { revisarStatusDiario } from './lib/coordinadorIA.js'
 
 const app = express()
 const PORT = process.env.PORT || 3001
@@ -137,5 +139,16 @@ if (openwaConfigurado()) {
   }, 5 * 60 * 1000)
   setInterval(() => {
     reconciliarWhatsApp().catch((err) => console.error('Error reconciliando WhatsApp:', err))
+  }, 15 * 60 * 1000)
+}
+
+// Status diario con IA: a partir de las 8:00 (hora de Ciudad de México)
+// resume los proyectos activos con mensajes nuevos de WhatsApp y deja
+// sugerencias. Se revisa cada 15 min; el día queda marcado en la BD, así que
+// corre una sola vez aunque el server se reinicie.
+if (iaConfigurada()) {
+  revisarStatusDiario().catch((err) => console.error('Error en el status diario con IA:', err))
+  setInterval(() => {
+    revisarStatusDiario().catch((err) => console.error('Error en el status diario con IA:', err))
   }, 15 * 60 * 1000)
 }

@@ -7,6 +7,8 @@
 import { idsDeRol } from './permisos.js'
 import { calcularAvance, idsTareasClienteDisponibles } from './avance.js'
 import { contarPorColumna } from './kanban.js'
+import { gruposDe } from './whatsappIngesta.js'
+import { actividadDeGrupo } from './monitorWhatsapp.js'
 
 const HORA_MS = 3600_000
 const DIA_MS = 24 * HORA_MS
@@ -14,6 +16,10 @@ const DIA_MS = 24 * HORA_MS
 // Días sin movimiento (log, completados, comentarios) para marcar un
 // proyecto activo como estancado.
 export const DIAS_INACTIVIDAD = 7
+
+// Horas que el cliente puede quedarse con el último mensaje en un grupo de
+// WhatsApp sin que el equipo conteste antes de que salga como motivo.
+export const HORAS_ESPERA_WHATSAPP = 24
 
 const ROLES_CON_PERSONA = ['copy', 'disenador', 'programador', 'redes']
 
@@ -81,6 +87,16 @@ function formatoAtraso(ms) {
   return `${dias} ${plural(dias, 'día', 'días')}`
 }
 
+// Grupos donde el último mensaje es del cliente y lleva más del umbral sin
+// respuesta del equipo. Usa la actividad ya guardada en infoClave.grupos[]
+// (la misma que el monitor), así que no consulta nada.
+function gruposEsperandoAlEquipo(proyecto, ahora) {
+  return gruposDe(proyecto)
+    .filter((g) => g.canal === 'whatsapp')
+    .map((g) => ({ nombre: g.nombre, actividad: actividadDeGrupo(proyecto, g.nombre, ahora) }))
+    .filter(({ actividad }) => actividad.esperando === 'equipo' && actividad.horasEsperando > HORAS_ESPERA_WHATSAPP)
+}
+
 function armar({ nivel, motivos, ultimaActividad, diasSinActividad, tareasEquipoSinFecha, tareasEquipoSinResponsable, resumen }) {
   return { nivel, motivos, ultimaActividad, diasSinActividad, tareasEquipoSinFecha, tareasEquipoSinResponsable, resumen }
 }
@@ -144,8 +160,22 @@ export function calcularSalud(proyecto, { ahora = Date.now() } = {}) {
 
   const ultima = ultimaActividad(proyecto)
   const diasSinActividad = ultima === null ? null : Math.floor((ahora - ultima) / DIA_MS)
+  const esperandoEnWhatsapp = gruposEsperandoAlEquipo(proyecto, ahora)
 
   const motivos = []
+  if (esperandoEnWhatsapp.length) {
+    const espera = ({ actividad }) => formatoAtraso(actividad.horasEsperando * HORA_MS)
+    const horasMax = Math.max(...esperandoEnWhatsapp.map(({ actividad }) => actividad.horasEsperando))
+    motivos.push({
+      tipo: 'whatsapp_cliente_esperando',
+      detalle: esperandoEnWhatsapp.length === 1
+        ? `El cliente espera respuesta en WhatsApp (grupo "${esperandoEnWhatsapp[0].nombre}") desde hace ${espera(esperandoEnWhatsapp[0])}`
+        : `El cliente espera respuesta en WhatsApp en ${esperandoEnWhatsapp.length} grupos: ${esperandoEnWhatsapp.map((g) => `"${g.nombre}" (${espera(g)})`).join(', ')}`,
+      dias: Math.floor(horasMax / 24),
+      tareaIds: [],
+      grupos: esperandoEnWhatsapp.map(({ nombre }) => nombre),
+    })
+  }
   if (vencidasCliente.length) {
     const atrasoMax = Math.max(...vencidasCliente.map((t) =>
       ahora - (new Date(t.disponibleDesde).getTime() + t.plazoHoras * HORA_MS)))
@@ -202,10 +232,11 @@ export function calcularSalud(proyecto, { ahora = Date.now() } = {}) {
   const hayAtraso = vencidasCliente.length > 0 || vencidasEquipo.length > 0
   const nivel = hayAtraso ? 'atrasado' : (diasSinActividad !== null && diasSinActividad >= DIAS_INACTIVIDAD) ? 'estancado' : 'avanza'
 
-  const criticos = motivos.filter((m) => ['cliente_vencido', 'equipo_vencido', 'inactividad'].includes(m.tipo))
+  const criticos = motivos.filter((m) => ['cliente_vencido', 'equipo_vencido', 'inactividad', 'whatsapp_cliente_esperando'].includes(m.tipo))
   let resumen
   if (nivel === 'atrasado') resumen = `Atrasado: ${criticos.map((m) => m.detalle).join(' · ')}`
   else if (nivel === 'estancado') resumen = `Estancado: ${criticos.map((m) => m.detalle).join(' · ')}`
+  else if (esperandoEnWhatsapp.length) resumen = `En curso — ${criticos.map((m) => m.detalle).join(' · ')}`
   else if (esperandoCliente.length) resumen = `En curso — esperando al cliente: ${listarTitulos(esperandoCliente)}`
   else resumen = 'En curso, sin obstáculos'
 

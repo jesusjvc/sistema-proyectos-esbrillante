@@ -72,7 +72,7 @@ const POLL_MS = 10_000
 // Nada se crea hasta que un admin lo aplica.
 // Mientras la IA trabaja: el foco de la marca encendido y pulsando. Con
 // "reducir movimiento" se queda encendido sin animar.
-function FocoPensando({ tamano = 18 }) {
+export function FocoPensando({ tamano = 18 }) {
   return (
     <span className="relative inline-flex shrink-0" style={{ width: tamano + 8, height: tamano + 8 }} aria-hidden="true">
       <span className="absolute inset-0 rounded-full bg-brand-500/40 motion-safe:animate-ping" />
