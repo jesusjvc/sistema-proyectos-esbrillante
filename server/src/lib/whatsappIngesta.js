@@ -75,16 +75,17 @@ const primerNombre = (n) => (n || '').split(' ')[0]
 // enviado desde la sesión propia, teléfono), luego nombre completo y al final
 // el primer nombre solo si apunta a un único lado (los pushName de WhatsApp
 // suelen ser solo el nombre de pila).
-export function clasificarAutor({ autor, telefono, saliente }, proyecto, nombresEquipo = [], telefonoSesion = null) {
+export function clasificarAutor({ autor, telefono, saliente }, proyecto, nombresEquipo = [], telefonoSesion = null, telefonosEquipo = []) {
   if (saliente) return 'equipo'
   const nAutor = normalizarNombre(autor)
   if (nAutor && nAutor === normalizarNombre(AUTOR_EQUIPO)) return 'equipo'
 
   const tel = normalizarTelefono(String(telefono || ''))
-  if (tel && telefonoSesion && tel === normalizarTelefono(String(telefonoSesion))) return 'equipo'
+  const delEquipo = [telefonoSesion, ...telefonosEquipo].map((t) => normalizarTelefono(String(t || ''))).filter(Boolean)
+  if (tel && delEquipo.includes(tel)) return 'equipo'
   const cliente = contactosCliente(proyecto)
   if (tel && cliente.some((c) => c.tel === tel)) return 'cliente'
-  if (!nAutor) return 'desconocido'
+  if (!nAutor) return tel ? 'cliente' : 'desconocido'
 
   const equipo = nombresEquipo.map(normalizarNombre).filter(Boolean)
   if (cliente.some((c) => c.nombre === nAutor)) return 'cliente'
@@ -94,12 +95,14 @@ export function clasificarAutor({ autor, telefono, saliente }, proyecto, nombres
   const esCliente = cliente.some((c) => primerNombre(c.nombre) === pila)
   const esEquipo = equipo.some((n) => primerNombre(n) === pila)
   if (esCliente !== esEquipo) return esCliente ? 'cliente' : 'equipo'
-  return 'desconocido'
+  // Los grupos son del proyecto: quien tiene teléfono y no es del equipo está
+  // del lado del cliente aunque no esté dado de alta (p. ej. un intermediario).
+  return tel && !esEquipo ? 'cliente' : 'desconocido'
 }
 
-async function nombresDelEquipo() {
-  const usuarios = await prisma.user.findMany({ where: { activo: true }, select: { nombre: true } })
-  return usuarios.map((u) => u.nombre)
+async function equipoDeFoco() {
+  const usuarios = await prisma.user.findMany({ where: { activo: true }, select: { nombre: true, whatsapp: true } })
+  return { nombres: usuarios.map((u) => u.nombre), telefonos: usuarios.map((u) => u.whatsapp).filter(Boolean) }
 }
 
 // Guarda en infoClave.grupos[] la última actividad del grupo — persiste más
@@ -135,7 +138,12 @@ async function escribirActividad(tx, fresco, nombreRegistrado, clasificados) {
 
   const ultimo = masNuevo(clasificados)
   let cambio = false
-  if (!entrada.ultimoMensajeEn || ultimo.fecha > new Date(entrada.ultimoMensajeEn)) {
+  const previo = entrada.ultimoMensajeEn ? new Date(entrada.ultimoMensajeEn) : null
+  // El mismo último mensaje vuelve a llegar con el autor ya resuelto (antes
+  // solo traía el id interno de WhatsApp): se corrige autor y lado.
+  const corregido = previo && ultimo.fecha.getTime() === previo.getTime()
+    && (ultimo.autor !== entrada.ultimoAutor || ultimo.lado !== entrada.ultimoLado)
+  if (!previo || ultimo.fecha > previo || corregido) {
     entrada.ultimoMensajeEn = ultimo.fecha.toISOString()
     entrada.ultimoAutor = ultimo.autor
     entrada.ultimoLado = ultimo.lado
@@ -203,13 +211,13 @@ export async function ingerirMensajes(nombreGrupo, mensajes, { proyectos, telefo
   const vistosId = new Set(existentes.filter((e) => e.idExterno).map((e) => `${e.proyectoId}|${e.idExterno}`))
   const vistosTexto = new Set(existentes.map((e) => clave(e.proyectoId, e.fechaMensaje, e.texto)))
 
-  const equipo = await nombresDelEquipo()
+  const equipo = await equipoDeFoco()
   const filas = []
   let duplicados = 0
   for (const { proyecto, nombreRegistrado } of destinos) {
     const clasificados = []
     for (const m of validos) {
-      const lado = clasificarAutor(m, proyecto, equipo, telefonoSesion)
+      const lado = clasificarAutor(m, proyecto, equipo.nombres, telefonoSesion, equipo.telefonos)
       clasificados.push({ ...m, lado })
       const kTexto = clave(proyecto.id, m.fecha, m.texto)
       if ((m.idExterno && vistosId.has(`${proyecto.id}|${m.idExterno}`)) || vistosTexto.has(kTexto)) {

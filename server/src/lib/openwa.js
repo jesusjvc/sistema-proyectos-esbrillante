@@ -134,6 +134,22 @@ export function telefonoWhatsapp(valor) {
   return d.length >= 11 && d.length <= 15 ? d : null
 }
 
+// WhatsApp identifica a muchos participantes con un id interno (@lid) en vez
+// de su teléfono; OpenWA lo traduce al contacto con nombre y número. Se guarda
+// en memoria porque cada mensaje de grupo lo vuelve a necesitar.
+const cacheContactos = new Map()
+const TTL_CONTACTO_MS = 24 * 3600_000
+
+export async function contactoDe(jid) {
+  const previo = cacheContactos.get(jid)
+  if (previo && Date.now() - previo.en < TTL_CONTACTO_MS) return previo.contacto
+  const id = await idSesion()
+  const c = await llamar(`/sessions/${encodeURIComponent(id)}/contacts/${encodeURIComponent(jid)}`)
+  const contacto = { nombre: String(c?.name || c?.pushName || '').trim() || null, telefono: telefonoWhatsapp(c?.number) }
+  cacheContactos.set(jid, { en: Date.now(), contacto })
+  return contacto
+}
+
 export async function gruposDeSesion() {
   const id = await idSesion()
   return lista(await llamar(`/sessions/${encodeURIComponent(id)}/groups`), 'groups', 'data')
