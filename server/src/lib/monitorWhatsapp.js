@@ -6,7 +6,7 @@
 import crypto from 'node:crypto'
 import prisma from './prisma.js'
 import {
-  openwaConfigurado, urlOpenwa, obtenerSesion, sesionConectada, listarChats, infoGrupo, mensajesRecientes,
+  openwaConfigurado, urlOpenwa, obtenerSesion, sesionConectada, listarChats, infoGrupo, mensajesRecientes, contactoDe,
 } from './openwa.js'
 import {
   AUTOR_EQUIPO, DIAS_RETENCION, claveMensaje, clasificarAutor, entradaGrupo, gruposDe, grupoNormalizado,
@@ -79,6 +79,18 @@ export function _reiniciarCacheChats() {
 const telefonoDeJid = (jid) => (/@c\.us$|@s\.whatsapp\.net$/.test(String(jid || '')) ? String(jid).split('@')[0] : null)
 const aFecha = (ts) => new Date(Number(ts) < 1e12 ? Number(ts) * 1000 : Number(ts))
 
+// El autor llega como id interno (@lid) sin teléfono y a veces sin nombre: se
+// resuelve con OpenWA. Si la consulta falla se queda lo que traía el mensaje.
+async function resolverAutor(jid, autor, telefono) {
+  if (!String(jid || '').endsWith('@lid')) return { autor, telefono }
+  try {
+    const c = await contactoDe(jid)
+    return { autor: c.nombre || autor, telefono: telefono || c.telefono }
+  } catch {
+    return { autor, telefono }
+  }
+}
+
 async function telefonoSesion() {
   return (await leerEstadoSesion())?.telefono || null
 }
@@ -102,12 +114,18 @@ export async function procesarEventoWebhook(payload) {
   const nombre = await nombreDeChat(chatId)
   if (!nombre) return { evento, ignorado: true }
 
+  const quien = saliente
+    ? { autor: AUTOR_EQUIPO, telefono: null }
+    : await resolverAutor(
+      d.author,
+      d.contact?.pushName || d.contact?.name || d.author || 'Desconocido',
+      d.senderPhone || telefonoDeJid(d.author) || d.contact?.number || null,
+    )
   const resultado = await ingerirMensajes(nombre, [{
-    autor: saliente ? AUTOR_EQUIPO : (d.contact?.pushName || d.contact?.name || d.author || 'Desconocido'),
+    ...quien,
     texto,
     fecha: aFecha(d.timestamp),
     idExterno: claveMensaje(d.id),
-    telefono: d.senderPhone || telefonoDeJid(d.author) || d.contact?.number || null,
     saliente,
   }], { telefonoSesion: await telefonoSesion(), idGrupo: chatId })
   if (resultado.sinDestino) return { evento, ignorado: true }
@@ -135,20 +153,24 @@ export async function reconciliarWhatsApp() {
   const piso = new Date(Date.now() - DIAS_RETENCION * 24 * 3600_000)
   let guardados = 0
   const detalles = []
-  for (const { nombre, idWhatsapp } of grupos) {
+  for (const { nombre, idWhatsapp, ultimoLado, ultimoAutor } of grupos) {
     try {
       const chatId = idWhatsapp || cacheChats.porNombre.get(grupoNormalizado(nombre))
       if (!chatId) {
         detalles.push(`"${nombre}": no aparece en la sesión`)
         continue
       }
+      const corregidos = await corregirAutoresLid(nombre)
       const ultimo = await prisma.mensajeWhatsApp.findFirst({
         where: { grupo: { equals: nombre, mode: 'insensitive' } },
         orderBy: { fechaMensaje: 'desc' },
         select: { fechaMensaje: true },
       })
-      // Margen de 15 min hacia atrás: los duplicados se descartan en la ingesta.
-      const desde = ultimo ? new Date(Math.max(ultimo.fechaMensaje.getTime() - 15 * 60_000, piso.getTime())) : piso
+      // Margen de 15 min hacia atrás: los duplicados se descartan en la
+      // ingesta. Si la actividad guardada no supo de qué lado era el autor, se
+      // relee toda la retención para recalcularla con los autores resueltos.
+      const recalcular = corregidos || ultimoLado === 'desconocido' || String(ultimoAutor || '').endsWith('@lid')
+      const desde = ultimo && !recalcular ? new Date(Math.max(ultimo.fechaMensaje.getTime() - 15 * 60_000, piso.getTime())) : piso
 
       const nombresPorId = {}
       try {
@@ -157,20 +179,21 @@ export async function reconciliarWhatsApp() {
         // Sin participantes los autores caen al pushName o al id crudo.
       }
 
-      const mensajes = (await mensajesRecientes(chatId, { desde }))
+      const crudos = (await mensajesRecientes(chatId, { desde }))
         .filter((m) => (m.body || '').trim() && m.timestamp)
         .filter((m) => ['incoming', 'outgoing'].includes(String(m.direction || '').toLowerCase()))
-        .map((m) => {
-          const saliente = String(m.direction).toLowerCase() === 'outgoing'
-          return {
-            autor: saliente ? AUTOR_EQUIPO : (m.contact?.pushName || m.chatName || nombresPorId[m.author] || m.author || 'Desconocido'),
-            texto: m.body,
-            fecha: aFecha(m.timestamp),
-            idExterno: claveMensaje(m.waMessageId),
-            telefono: telefonoDeJid(m.author) || telefonoDeJid(m.from),
-            saliente,
-          }
-        })
+      const mensajes = []
+      for (const m of crudos) {
+        const saliente = String(m.direction).toLowerCase() === 'outgoing'
+        const quien = saliente
+          ? { autor: AUTOR_EQUIPO, telefono: null }
+          : await resolverAutor(
+            m.author,
+            m.contact?.pushName || m.chatName || nombresPorId[m.author] || m.author || 'Desconocido',
+            telefonoDeJid(m.author) || telefonoDeJid(m.from),
+          )
+        mensajes.push({ ...quien, texto: m.body, fecha: aFecha(m.timestamp), idExterno: claveMensaje(m.waMessageId), saliente })
+      }
       if (!mensajes.length) continue
       const r = await ingerirMensajes(nombre, mensajes, { proyectos, telefonoSesion: tel, idGrupo: chatId })
       guardados += r.guardados || 0
@@ -181,6 +204,24 @@ export async function reconciliarWhatsApp() {
     }
   }
   return { sincronizados: guardados, grupos: grupos.length, detalles: detalles.join(' · ') }
+}
+
+// Mensajes guardados antes de resolver los @lid quedaron con el id interno
+// como autor: se reemplaza por el nombre del contacto. Regresa cuántos cambió.
+async function corregirAutoresLid(grupo) {
+  const filas = await prisma.mensajeWhatsApp.findMany({
+    where: { grupo: { equals: grupo, mode: 'insensitive' }, autor: { endsWith: '@lid' } },
+    distinct: ['autor'],
+    select: { autor: true },
+  })
+  let cambiados = 0
+  for (const { autor } of filas) {
+    const { autor: nombre } = await resolverAutor(autor, autor, null)
+    if (nombre === autor) continue
+    const r = await prisma.mensajeWhatsApp.updateMany({ where: { grupo: { equals: grupo, mode: 'insensitive' }, autor }, data: { autor: nombre } })
+    cambiados += r.count
+  }
+  return cambiados
 }
 
 // ── Vigilancia de la sesión
