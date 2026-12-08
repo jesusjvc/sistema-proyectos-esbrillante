@@ -143,8 +143,21 @@ export async function gruposDeSesion() {
 // que quien llama ya debe tener la confirmación explícita.
 export async function crearGrupo(nombre, telefonos) {
   const id = await idSesion()
+  const participantes = await Promise.all(telefonos.map((t) => idWhatsappDe(id, t)))
   return llamar(`/sessions/${encodeURIComponent(id)}/groups`, {
     method: 'POST',
-    body: { name: nombre, participants: telefonos.map((t) => `${t}@c.us`) },
+    body: { name: nombre, participants: participantes },
   })
+}
+
+// Foco guarda 52 + 10 dígitos, pero muchas cuentas de México siguen
+// registradas en WhatsApp como 521…: se pregunta el id real para que el
+// participante sí se agregue. Si la consulta falla se usa el número tal cual.
+async function idWhatsappDe(sesion, telefono) {
+  try {
+    const r = await llamar(`/sessions/${encodeURIComponent(sesion)}/contacts/check/${encodeURIComponent(telefono)}`)
+    return r?.whatsappId || `${telefono}@c.us`
+  } catch {
+    return `${telefono}@c.us`
+  }
 }
