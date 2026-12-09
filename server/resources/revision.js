@@ -155,7 +155,7 @@
       autor: authorName, fecha: new Date().toISOString(),
       estado: 'pendiente', selector,
       numero: annotations.length + 1,
-      posicion: { x: Math.round(x), y: Math.round(y) },
+      posicion: { x: Math.round(x), y: Math.round(y), ...posicionRelativa(selector, x, y) },
       contenido, pagina: PAGINA,
     };
     annotations.push(ann);
@@ -729,6 +729,7 @@ body.ebr-sugg-active{padding-top:48px!important;}
     renderPins();
     syncEliminarOverlays();
     bindEvents();
+    vigilarLayout();
     suscribirseEventos();
     if (!localStorage.getItem(LS_HELP_SEEN)) setTimeout(startGuide, 500);
   }
@@ -1258,13 +1259,72 @@ body.ebr-sugg-active{padding-top:48px!important;}
     annotations.filter(a => paginaDe(a) === PAGINA).forEach(addPin);
   }
 
+  /* Los pines se anclan a su elemento, no a la coordenada del clic: con filtros, otro ancho de
+     ventana o contenido que cambió, la coordenada original cae encima de otra cosa. Se guarda
+     dónde cayó el clic dentro del elemento (rx/ry, fracción de su ancho y alto); las anotaciones
+     viejas, sin eso, conservan su coordenada si sigue dentro del elemento o se pegan a su esquina. */
+  function elementoDe(selector) {
+    if (!selector) return null;
+    try { return document.querySelector(selector); } catch { return null; }
+  }
+
+  function posicionRelativa(selector, x, y) {
+    const e = elementoDe(selector);
+    const r = e && e.getBoundingClientRect();
+    if (!r || !r.width || !r.height) return {};
+    const frac = (v) => Math.round(Math.min(1, Math.max(0, v)) * 1000) / 1000;
+    return { rx: frac((x - (r.left + window.scrollX)) / r.width), ry: frac((y - (r.top + window.scrollY)) / r.height) };
+  }
+
+  function ubicarPin(ann) {
+    const { x, y, rx, ry } = ann.posicion;
+    const e = elementoDe(ann.selector);
+    if (!e) return { x, y, visible: true };
+    if (!e.getClientRects().length) return { x, y, visible: false };
+    const r = e.getBoundingClientRect();
+    const ex = r.left + window.scrollX, ey = r.top + window.scrollY;
+    if (rx != null && ry != null) return { x: ex + rx * r.width, y: ey + ry * r.height, visible: true };
+    if (x >= ex && x <= ex + r.width && y >= ey && y <= ey + r.height) return { x, y, visible: true };
+    return { x: ex + Math.min(24, r.width / 2), y: ey + Math.min(24, r.height / 2), visible: true };
+  }
+
+  function colocarPin(p, ann) {
+    const u = ubicarPin(ann);
+    p.style.left = `${Math.round(u.x)}px`;
+    p.style.top = `${Math.round(u.y)}px`;
+    p.style.display = u.visible ? '' : 'none';
+  }
+
+  let reubicacionPendiente = false;
+  function reubicarPines() {
+    if (reubicacionPendiente) return;
+    reubicacionPendiente = true;
+    requestAnimationFrame(() => {
+      reubicacionPendiente = false;
+      document.querySelectorAll('#ebr-pins .ebr-pin').forEach((p) => {
+        const ann = annotations.find((a) => a.id === p.dataset.id);
+        if (ann) colocarPin(p, ann);
+      });
+    });
+  }
+
+  function vigilarLayout() {
+    window.addEventListener('resize', reubicarPines);
+    // Filtros, pestañas y acordeones del sitio cambian el layout sin cambiar el tamaño de la ventana.
+    document.addEventListener('click', () => setTimeout(reubicarPines, 80), true);
+    const contenido = document.getElementById('ebr-content-wrap');
+    if (contenido && 'ResizeObserver' in window) new ResizeObserver(reubicarPines).observe(contenido);
+    window.addEventListener('load', reubicarPines);
+  }
+
   function addPin(ann) {
     const layer = document.getElementById('ebr-pins');
     if (!layer) return;
     const c = pinColor(ann);
     const p = el('div', { class: 'ebr-pin' });
     p.dataset.id = ann.id;
-    p.style.cssText = `left:${ann.posicion.x}px;top:${ann.posicion.y}px;background:${c.pin};`;
+    p.style.background = c.pin;
+    colocarPin(p, ann);
     p.title = `#${ann.numero} ${ann.autor}: ${(ann.contenido.texto || '').slice(0, 80)}`;
     const icon = ACCION_ICON[ann.contenido.accion];
     p.innerHTML = icon
@@ -1302,7 +1362,7 @@ body.ebr-sugg-active{padding-top:48px!important;}
       return;
     }
     /* Scroll para que el pin sea visible */
-    window.scrollTo({ top: Math.max(0, ann.posicion.y - 180), behavior: 'smooth' });
+    window.scrollTo({ top: Math.max(0, ubicarPin(ann).y - 180), behavior: 'smooth' });
 
     editingId = ann.id;
     const pop   = document.getElementById('ebr-popover');
@@ -1327,8 +1387,9 @@ body.ebr-sugg-active{padding-top:48px!important;}
     /* Posicionar cerca del pin (coordenadas de página) */
     const vw = window.innerWidth, vh = window.innerHeight;
     const pw = 296, ph = 220;
-    const cx = ann.posicion.x - window.scrollX;
-    const cy = ann.posicion.y - window.scrollY;
+    const ubicado = ubicarPin(ann);
+    const cx = ubicado.x - window.scrollX;
+    const cy = ubicado.y - window.scrollY;
     let left = cx + 16, top = cy - ph / 2;
     if (left + pw > vw - 8)  left = cx - pw - 16;
     if (left < 8)             left = 8;
@@ -1897,7 +1958,7 @@ body.ebr-sugg-active{padding-top:48px!important;}
   /* ── 18. Utilidades ─────────────────────────────────────────────────────── */
   function locateAnn(ann) {
     if (!ann) return;
-    window.scrollTo({ top: Math.max(0, ann.posicion.y - 120), behavior: 'smooth' });
+    window.scrollTo({ top: Math.max(0, ubicarPin(ann).y - 120), behavior: 'smooth' });
     const pin = document.querySelector(`.ebr-pin[data-id="${ann.id}"]`);
     if (pin) {
       pin.style.transition = 'none';
