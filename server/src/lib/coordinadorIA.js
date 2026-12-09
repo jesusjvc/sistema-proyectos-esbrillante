@@ -11,6 +11,7 @@ import { crearNotificacion } from './notificacionesHelper.js'
 import { openwaConfigurado, enviarTexto, listarChats } from './openwa.js'
 import { logEntry } from './logEntry.js'
 import { emitirCambio } from './eventos.js'
+import { resolverComentariosDeTareas, comentariosPendientesDe } from './correccionesRevision.js'
 
 // Coordinador IA del status: lee lo que pasó en los grupos de WhatsApp del
 // proyecto junto con sus tareas y notas, deja un resumen como nota de status
@@ -57,6 +58,7 @@ Reglas:
 - crear_tarea_cliente: cuando la pelota quedó del lado del cliente y no existe ya una tarea abierta del cliente con esa intención (ej. revisar una entrega y mandar comentarios).
 - crear_tarea_equipo: algo que el cliente pidió en el chat y no está en las tareas abiertas.
 - mensaje_grupo: un seguimiento corto, cordial y profesional, en español de México, cuando el cliente lleva tiempo sin responder o espera respuesta. Sin emojis excesivos, sin prometer fechas que no estén en las tareas.
+- Cambios pendientes: lo que los mensajes o los comentarios de prototipos (comentariosPendientesEnPrototipos) muestran sin hacer debe quedar en una tarea abierta; si ninguna lo cubre, sugiere crear_tarea_equipo. Cerrar una tarea da por resueltos sus puntos: no sugieras confirmar_completada de una tarea cuyos cambios siguen pendientes según los mensajes.
 - No repitas tareas que ya existen ni sugerencias que ya están pendientes. Máximo ${MAX_SUGERENCIAS} sugerencias; si no hace falta nada, "sugerencias": [].
 - El informe es para el equipo interno, en español: concreto, sin relleno. Listas vacías si no hay nada.
 - No inventes hechos que no estén en los datos.`
@@ -101,7 +103,7 @@ async function contextoDelProyecto(p) {
   const ahora = Date.now()
   const nombres = await nombresPorId()
   const desde = new Date(ahora - DIAS_RETENCION * 24 * 3600_000)
-  const [mensajes, notas, pendientes, equipoFoco] = await Promise.all([
+  const [mensajes, notas, pendientes, equipoFoco, comentariosPrototipos] = await Promise.all([
     prisma.mensajeWhatsApp.findMany({
       where: { proyectoId: p.id, fechaMensaje: { gte: desde } },
       orderBy: { fechaMensaje: 'desc' },
@@ -110,6 +112,7 @@ async function contextoDelProyecto(p) {
     prisma.notaProyecto.findMany({ where: { proyectoId: p.id }, orderBy: { creadoEn: 'desc' }, take: 8 }),
     prisma.sugerenciaIA.findMany({ where: { proyectoId: p.id, estado: 'pendiente' } }),
     equipoDeFoco(),
+    comentariosPendientesDe(p.id),
   ])
 
   const abiertas = p.tareas.filter((t) => ESTADOS_ABIERTOS.includes(t.estado)).slice(0, MAX_TAREAS_ABIERTAS)
@@ -139,6 +142,7 @@ async function contextoDelProyecto(p) {
     salud: calcularSalud(p),
     tareasAbiertas: await Promise.all(abiertas.map(tareaParaModelo)),
     tareasCompletadasRecientes: await Promise.all(completadas.map(tareaParaModelo)),
+    comentariosPendientesEnPrototipos: comentariosPrototipos,
     notasDeStatus: notas.map((n) => ({ autor: n.autor, fecha: n.creadoEn.toISOString(), texto: n.texto.slice(0, 600) })),
     grupos: grupos.map((g) => ({ nombre: g.nombre, ...actividadDeGrupo(p, g.nombre, ahora) })),
     mensajes: mensajes.reverse().map((m) => ({
@@ -361,6 +365,7 @@ async function completarTarea(p, tarea, actor) {
   await activarTareasClienteDisponibles(p.id)
   const destinatarioIds = await destinatariosDeTarea(tarea, p.equipo)
   await crearNotificacion({ destinatarioIds, tipo: 'tarea_completada', mensaje: `${actor.nombre} completó "${tarea.titulo}"`, actor, proyecto: p, tarea })
+  await resolverComentariosDeTareas([tarea], actor.nombre)
   return true
 }
 

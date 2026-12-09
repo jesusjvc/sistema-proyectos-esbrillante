@@ -4,6 +4,7 @@ import prisma from '../lib/prisma.js'
 import { requireAuth } from '../middleware/auth.js'
 import { ordenAlFinal, ordenAntesDe, ordenDespuesDe } from '../lib/orden.js'
 import { emitirCambio } from '../lib/eventos.js'
+import { resolverComentariosDeTareas } from '../lib/correccionesRevision.js'
 import { tareaLeCorresponde } from '../lib/permisos.js'
 import { crearTareaCustom, activarTareasClienteDisponibles, dependenciasResueltas, asegurarResponsableValido, destinatariosDeTarea } from '../lib/tareaHelpers.js'
 import { notificarAsignacion } from '../lib/notificaciones.js'
@@ -143,6 +144,7 @@ router.post('/masivo', requireAuth, async (req, res) => {
     if (tipo === 'estado') {
       const columnaLabel = { pendiente: 'Todo', en_proceso: 'Doing', revision: 'Revisión', completada: 'Done' }[valor]
       const cambiaron = seleccionadas.filter((tarea) => tarea.estado !== valor)
+      if (valor === 'completada') await resolverComentariosDeTareas(cambiaron, usuario)
       const titulosPorDestinatario = new Map()
       for (const tarea of cambiaron) {
         const destinatarioIds = await destinatariosDeTarea(tarea, p.equipo)
@@ -236,6 +238,7 @@ router.post('/:tareaId/completar', requireAuth, async (req, res) => {
     await logEntry(p.id, usuario, 'Tarea completada', tarea.titulo)
     await activarTareasClienteDisponibles(p.id)
     await notificarDestinatarios(p, tarea, req.user, 'tarea_completada', `${usuario} completó "${tarea.titulo}"`)
+    await resolverComentariosDeTareas([tarea], usuario)
 
     emitirCambio(p.id)
     res.json({ ok: true })
@@ -346,6 +349,7 @@ router.post('/:tareaId/mover', requireAuth, async (req, res) => {
     const columnaLabel = { pendiente: 'Todo', en_proceso: 'Doing', revision: 'Revisión', completada: 'Done' }[estado]
     await logEntry(p.id, usuario, 'Tarjeta movida', `${tarea.titulo} → ${columnaLabel}`)
     if (data.estado === 'completada') await activarTareasClienteDisponibles(p.id)
+    if (data.estado === 'completada' && tarea.estado !== 'completada') await resolverComentariosDeTareas([tarea], usuario)
     if (tarea.estado !== estado) {
       const tipo = estado === 'completada' ? 'tarea_completada' : 'tarea_estado_cambiado'
       await notificarDestinatarios(p, tarea, req.user, tipo, `${usuario} movió "${tarea.titulo}" a ${columnaLabel}`)

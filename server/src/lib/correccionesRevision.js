@@ -2,7 +2,7 @@ import prisma from './prisma.js'
 import { crearTareaCustom } from './tareaHelpers.js'
 import { getFaseActual } from './avance.js'
 import { logEntry } from './logEntry.js'
-import { emitirCambio } from './eventos.js'
+import { emitirCambio, emitirCambioAnotaciones } from './eventos.js'
 import { RESPONSABLE_POR_TIPO } from './notificarRevision.js'
 
 const ESTADOS_ABIERTOS = ['pendiente', 'en_proceso', 'revision']
@@ -71,4 +71,37 @@ async function responsableDe(tipo) {
   if (!email) return 'equipo'
   const u = await prisma.user.findFirst({ where: { email, activo: true }, select: { id: true } })
   return u?.id || 'equipo'
+}
+
+const SLUG_EN_TAREA = /\/p\/([a-z0-9][a-z0-9-]*)/i
+
+// Completar la tarea de correcciones da por aplicados los comentarios
+// pendientes de su prototipo: no quedan cambios sueltos en el widget. De mejor
+// esfuerzo: si falla, la tarea igual queda completada.
+export async function resolverComentariosDeTareas(tareas, usuario) {
+  for (const t of tareas) {
+    if (t.esCliente || !t.titulo?.startsWith(TITULO)) continue
+    const slug = SLUG_EN_TAREA.exec(t.descripcion || '')?.[1]
+    if (!slug) continue
+    try {
+      const proto = await prisma.prototipo.findUnique({ where: { slug }, select: { id: true, nombreOriginal: true, proyectoId: true } })
+      if (!proto || proto.proyectoId !== t.proyectoId) continue
+      const { count } = await prisma.anotacion.updateMany({ where: { prototipoId: proto.id, estado: 'pendiente' }, data: { estado: 'resuelto' } })
+      if (!count) continue
+      await logEntry(t.proyectoId, usuario, 'Comentarios del prototipo resueltos', `${count} de "${proto.nombreOriginal}" al completar "${t.titulo}"`)
+      emitirCambioAnotaciones(slug)
+    } catch (err) {
+      console.error('No se pudieron resolver los comentarios de la tarea de correcciones:', err)
+    }
+  }
+}
+
+// Comentarios pendientes por prototipo del proyecto, para que el coordinador
+// IA no dé por terminado algo que todavía tiene cambios por aplicar.
+export async function comentariosPendientesDe(proyectoId) {
+  const protos = await prisma.prototipo.findMany({
+    where: { proyectoId },
+    select: { slug: true, nombreOriginal: true, _count: { select: { anotaciones: { where: { estado: 'pendiente' } } } } },
+  })
+  return protos.filter((x) => x._count.anotaciones).map((x) => ({ prototipo: x.nombreOriginal, slug: x.slug, comentariosPendientes: x._count.anotaciones }))
 }
