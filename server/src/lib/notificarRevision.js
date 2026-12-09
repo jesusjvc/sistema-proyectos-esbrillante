@@ -5,7 +5,7 @@ import { urlPanel } from './urlPanel.js'
 
 // Prototipos (bocetos/copy) quedan a cargo de Minuette; páginas web (diseño) a cargo de Mario.
 // Sin campo de "asignado" por prototipo — se resuelve por tipo, como acordamos.
-const RESPONSABLE_POR_TIPO = {
+export const RESPONSABLE_POR_TIPO = {
   prototipo: 'minuette.ruiz@gmail.com',
   pagina_web: 'mruiz.graphics@gmail.com',
 }
