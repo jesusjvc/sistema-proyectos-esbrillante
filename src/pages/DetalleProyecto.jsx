@@ -45,6 +45,7 @@ import PanelPagos from '../components/PanelPagos'
 import PanelAlcance from '../components/PanelAlcance'
 import PanelPlanIA, { estadoBorradorPlan } from '../components/PanelPlanIA'
 import SugerenciasFoco from '../components/SugerenciasFoco'
+import InformeFoco from '../components/InformeFoco'
 import HiloComentarios from '../components/HiloComentarios'
 import SelectorResponsableRapido from '../components/SelectorResponsableRapido'
 import IconGoogleDrive from '../components/IconGoogleDrive'
@@ -759,6 +760,8 @@ export default function DetalleProyecto() {
               </div>
             </div>
           </div>
+
+          <InformeFoco notas={notas} />
 
           <SugerenciasFoco
             proyecto={proyecto}

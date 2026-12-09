@@ -38,7 +38,12 @@ Recibes en JSON: el proyecto, su salud calculada, sus tareas (abiertas y complet
 
 Responde SOLO un objeto JSON, sin texto alrededor:
 {
-  "resumen": "2 a 4 oraciones en español, para el equipo interno: en qué va el proyecto de verdad, quién tiene la pelota y qué sigue",
+  "informe": {
+    "dondeEstamos": "1 a 3 oraciones: en qué va el proyecto de verdad y quién tiene la pelota",
+    "enCurso": ["lo que el equipo está haciendo ahora, con quién lo hace (ej. \"Mario — ajustes de fotos del catálogo\")"],
+    "pendienteCliente": ["lo que espera del cliente, si hay algo"],
+    "siguientePaso": "1 oración: lo próximo que tiene que pasar para avanzar"
+  },
   "sugerencias": [
     { "tipo": "confirmar_completada", "tareaId": "<id de una tarea ABIERTA del equipo>", "titulo": "...", "detalle": "...", "motivo": "qué mensaje lo indica" },
     { "tipo": "crear_tarea_cliente", "tareaId": "<opcional: tarea relacionada>", "titulo": "Revisar el sitio y enviar comentarios", "detalle": "instrucciones claras para el cliente", "motivo": "..." },
@@ -53,6 +58,7 @@ Reglas:
 - crear_tarea_equipo: algo que el cliente pidió en el chat y no está en las tareas abiertas.
 - mensaje_grupo: un seguimiento corto, cordial y profesional, en español de México, cuando el cliente lleva tiempo sin responder o espera respuesta. Sin emojis excesivos, sin prometer fechas que no estén en las tareas.
 - No repitas tareas que ya existen ni sugerencias que ya están pendientes. Máximo ${MAX_SUGERENCIAS} sugerencias; si no hace falta nada, "sugerencias": [].
+- El informe es para el equipo interno, en español: concreto, sin relleno. Listas vacías si no hay nada.
 - No inventes hechos que no estén en los datos.`
 
 function errorConStatus(mensaje, status) {
@@ -146,9 +152,24 @@ async function contextoDelProyecto(p) {
   }
 }
 
+// El informe se guarda como una nota de texto con secciones fijas; las vacías
+// se omiten. Acepta también el "resumen" suelto de la versión anterior.
+export function textoInforme(crudo) {
+  const inf = crudo?.informe
+  if (!inf || typeof inf !== 'object') return textoLimpio(crudo?.resumen, 2000)
+  const lista = (v) => (Array.isArray(v) ? v : []).map((x) => textoLimpio(x, 300)).filter(Boolean)
+  const secciones = [
+    ['Dónde estamos', textoLimpio(inf.dondeEstamos, 800)],
+    ['En qué se trabaja', lista(inf.enCurso).map((x) => `• ${x}`).join('\n')],
+    ['Pendiente del cliente', lista(inf.pendienteCliente).map((x) => `• ${x}`).join('\n')],
+    ['Siguiente paso', textoLimpio(inf.siguientePaso, 400)],
+  ]
+  return secciones.filter(([, cuerpo]) => cuerpo).map(([titulo, cuerpo]) => `${titulo}\n${cuerpo}`).join('\n\n').slice(0, 3000)
+}
+
 function respuestaValida(texto) {
   const json = extraerJson(texto)
-  return !!json && typeof json.resumen === 'string' && !!json.resumen.trim()
+  return !!json && !!textoInforme(json)
     && (json.sugerencias === undefined || Array.isArray(json.sugerencias))
 }
 
@@ -216,7 +237,7 @@ export async function actualizarStatusIA(proyectoId, { usuario = AUTOR_IA, motiv
     validar: respuestaValida,
   })
   const crudo = extraerJson(texto)
-  const resumen = textoLimpio(crudo.resumen, 2000)
+  const resumen = textoInforme(crudo)
   const pendientes = await prisma.sugerenciaIA.findMany({ where: { proyectoId: p.id, estado: 'pendiente' } })
   const sugerencias = sanitizarSugerencias(crudo.sugerencias, {
     tareas: p.tareas,
