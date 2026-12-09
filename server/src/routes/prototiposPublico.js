@@ -5,6 +5,7 @@ import { resolverIdentidadRevisor } from '../lib/identidadRevisor.js'
 import { fetchHtmlExterno, inyectarWidgetProxy, paginaErrorProxy } from '../lib/externalProxy.js'
 import { ASSET_VERSION } from '../lib/assetVersion.js'
 import { notificarRevisionTerminada } from '../lib/notificarRevision.js'
+import { tareaCorreccionesDeRevision } from '../lib/correccionesRevision.js'
 import { emitirCambioAnotaciones, suscribirseAnotaciones } from '../lib/eventos.js'
 import {
   obtenerPrototipoPorSlug,
@@ -151,6 +152,8 @@ router.post('/p/:slug/finalizar-revision', async (req, res) => {
     proyectoSlug: entry.proyecto?.slug ?? null,
     tipo: entry.tipo,
   }).catch((err) => console.error('No se pudo avisar la revisión terminada:', err))
+  tareaCorreccionesDeRevision(entry, `${urlPublicaPrototipos(req)}/p/${slug}`)
+    .catch((err) => console.error('No se pudo crear la tarea de correcciones:', err))
   res.json({ ok: true, estado: entry.estado })
 })
 
