@@ -33,6 +33,7 @@ import {
 } from '../lib/prototipoService.js'
 import { listarAnotaciones, crearAnotacion, resolverMultiplesAnotaciones } from '../lib/anotacionService.js'
 import { emitirCambioAnotaciones } from '../lib/eventos.js'
+import { resolverComentariosDeTareas } from '../lib/correccionesRevision.js'
 import { urlPublicaPrototipos } from '../lib/baseUrl.js'
 import { notificarMencion, notificarAsignacion } from '../lib/notificaciones.js'
 import { activarTareasClienteDisponibles, dependenciasResueltas, aprobarSolicitud, destinatariosDeTarea, asegurarResponsableValido } from '../lib/tareaHelpers.js'
@@ -1838,6 +1839,7 @@ function buildServer(usuario, baseProto) {
       await logEntry(p.id, usuario.nombre, 'Tarea completada', respuesta ? `${tarea.titulo} — Respuesta: ${respuesta}` : tarea.titulo)
       await activarTareasClienteDisponibles(p.id)
       await notificarDestinatarios(p, tarea, usuario, 'tarea_completada', `${usuario.nombre} completó "${tarea.titulo}"`)
+      await resolverComentariosDeTareas([tarea], usuario.nombre)
       emitirCambio(p.id)
 
       return ok(`Tarea "${tarea.titulo}" marcada como completada.${respuesta ? ' Respuesta registrada en el log.' : ''}`)
